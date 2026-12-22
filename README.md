@@ -63,6 +63,18 @@ without one), and a form posted from another site is refused.
   a half-copied file never appears), records them in `filed.json` and removes the
   backup, rips and previews.
 
+## The library tidy
+
+`disc-rip tidy --movies M --tv T` compares the libraries with the naming rule and
+prints the renames it wants - a folder before what is in it, each path as it stands
+after the renames above it - and what needs a hand (no year in a folder's name, more
+than one video in a film's folder, an episode with no SxxEyy or in another season's
+folder, a folder that isn't a season). A colon written as ` -` or dropped, a file named
+apart from its folder, `Season 1` and `Specials` (`Season 00`) are all named again; an
+episode keeps the name that follows its code; subtitles and `.nfo` files sharing a
+video's name go with it. It changes nothing: bringing the files in line is a job of its
+own (the operator, 2026-12-22).
+
 ## Tests
 
 `bin/test` - podman only.

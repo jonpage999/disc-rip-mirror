@@ -90,3 +90,23 @@ func TestPageServes(t *testing.T) {
 		t.Errorf("no libraries: rc %d", rc)
 	}
 }
+
+func TestTidy(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(dir+"/Movies/Alien: Covenant (2017)", 0o755)
+	os.WriteFile(dir+"/Movies/Alien: Covenant (2017)/alien.mkv", nil, 0o644)
+	var out, errOut bytes.Buffer
+	if rc := cli(context.Background(), []string{"tidy", "--movies", dir + "/Movies"}, &run.Fake{}, &out, &errOut, nil); rc != 0 {
+		t.Fatalf("rc %d: %s", rc, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Movies: 2 rename(s), 0 to check by hand - nothing has been changed") ||
+		!strings.Contains(out.String(), "->  Alien - Covenant (2017)/Alien - Covenant (2017).mkv") {
+		t.Errorf("%s", out.String())
+	}
+	if _, err := os.Stat(dir + "/Movies/Alien: Covenant (2017)/alien.mkv"); err != nil {
+		t.Error("tidy changed the library")
+	}
+	if rc := cli(context.Background(), []string{"tidy"}, &run.Fake{}, &out, &errOut, nil); rc != 2 {
+		t.Errorf("no library: rc %d", rc)
+	}
+}

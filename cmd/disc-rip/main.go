@@ -3,6 +3,7 @@
 //	disc-rip info <source>          the titles and the track plan for each
 //	disc-rip run --device D --work W  back up, eject, rip and filter one disc
 //	disc-rip page --work W --movies M --tv T  the page that chooses and files
+//	disc-rip tidy --movies M --tv T  the renames the naming rule wants, changing nothing
 //
 // A source is MakeMKV's: dev:/dev/sr1, file:<backup folder>, iso:<file>.
 package main
@@ -13,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	iofs "io/fs"
 	"net/http"
 	"os"
 	"os/signal"
@@ -24,6 +26,7 @@ import (
 	"disc-rip/internal/makemkv"
 	"disc-rip/internal/page"
 	"disc-rip/internal/run"
+	"disc-rip/internal/tidy"
 	"disc-rip/internal/tmdb"
 	"disc-rip/internal/tracks"
 )
@@ -62,6 +65,7 @@ const usage = `usage:
   disc-rip run --device <dev> --work <dir> [--min-length 2m] [--reserve-gib 50] [--original-language fr]
   disc-rip page --work <dir> --movies <dir> --tv <dir> [--listen 127.0.0.1:8080]
       (PAGE_PASSWORD from the environment, required; TMDB_TOKEN, TMDB's API read access token, for its search)
+  disc-rip tidy [--movies <dir>] [--tv <dir>]
 `
 
 func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer, free func(string) (uint64, error)) int {
@@ -139,6 +143,31 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		fmt.Fprint(out, res.Text())
 		if res.Failed() > 0 {
 			return 1
+		}
+		return 0
+	case "tidy":
+		fl := flag.NewFlagSet("tidy", flag.ContinueOnError)
+		fl.SetOutput(errOut)
+		movies := fl.String("movies", "", "the Movies library")
+		tv := fl.String("tv", "", "the TV Shows library")
+		if fl.Parse(args[1:]) != nil || fl.NArg() != 0 || (*movies == "" && *tv == "") {
+			fmt.Fprint(errOut, usage)
+			return 2
+		}
+		for _, lib := range []struct {
+			name, dir string
+			check     func(iofs.FS) (*tidy.Report, error)
+		}{{"Movies", *movies, tidy.Movies}, {"TV Shows", *tv, tidy.TV}} {
+			if lib.dir == "" {
+				continue
+			}
+			fmt.Fprintf(errOut, "==> reading %s (%s)\n", lib.name, lib.dir)
+			rep, err := lib.check(os.DirFS(lib.dir))
+			if err != nil {
+				fmt.Fprintf(errOut, "error: %v\n", err)
+				return 1
+			}
+			fmt.Fprint(out, rep.Text(lib.name))
 		}
 		return 0
 	case "page":

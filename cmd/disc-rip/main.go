@@ -165,7 +165,12 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			fmt.Fprintln(errOut, "WARNING: no TMDB_TOKEN - no search; each disc's title is typed in")
 		}
 		fmt.Fprintf(errOut, "==> the page on %s\n", *listen)
-		if err := serve(ctx, *listen, s.Handler()); err != nil {
+		err := serve(ctx, *listen, s.Handler())
+		// A stop waits for a filing or a second rip still running: cut
+		// short, a library would keep a hidden part-copied file.
+		fmt.Fprintln(errOut, "==> waiting for work in progress to finish")
+		s.Wait()
+		if err != nil {
 			fmt.Fprintf(errOut, "error: %v\n", err)
 			return 1
 		}

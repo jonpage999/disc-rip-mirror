@@ -1,7 +1,8 @@
 # video-rip's image: MakeMKV's command-line tool built from its own Linux
 # tarballs (makemkv-oss from source, makemkv-bin's prebuilt makemkvcon - a
 # glibc binary, so a Debian base), mkvtoolnix's mkvmerge, eject, ffmpeg
-# (the page's stills and clips), and disc-rip. Each tarball is checked against its SHA-256, read 2026-12-22.
+# (the page's stills and clips), and disc-rip. Each tarball is checked
+# against its SHA-256, read 2026-12-22.
 # Building accepts MakeMKV's EULA (makemkv-bin's install asks for it): the
 # operator holds a purchased licence, and the key itself comes from the
 # service's secrets at run time, never this image.

@@ -81,7 +81,7 @@ MIT).
   an index built from it (`D/index.json`, content hash -> discs), put in place of the
   last, the clone removed. Any failure - no network, the repo gone or moved, more than a
   tenth of the files unreadable, no disc, under half the last index's discs - keeps the
-  last index and writes `D/warning`; it exits 0 all the same.
+  last index and writes `D/warning`; so does a refresh past its own 10-minute deadline (`RefreshConfig.Timeout`; a hung fetch is killed). It exits 0 all the same.
 - The content hash: MD5 over the sizes of a Blu-ray's `BDMV/STREAM/*.m2ts` or a DVD's
   `VIDEO_TS` VOB/IFO/BUP files, sorted by name, each as 8 little-endian bytes - from the
   job's backup folder. Tested against two real discs' file lists.

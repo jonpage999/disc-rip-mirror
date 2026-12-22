@@ -381,3 +381,34 @@ func TestReadNeverFetched(t *testing.T) {
 		t.Errorf("a broken index: %q", c.Status())
 	}
 }
+
+// hangs is a runner whose commands never return until their context ends,
+// as a git stalled on the network does under exec.CommandContext.
+type hangs struct{}
+
+func (hangs) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A fetch that never returns is cut off by the refresh's own deadline:
+// the warning written, the last index kept, the refresh returning.
+func TestRefreshHungFetch(t *testing.T) {
+	s := newRefresh(t)
+	if _, err := s.run(); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(filepath.Join(s.dir, IndexFile))
+	start := time.Now()
+	err := Refresh(context.Background(), hangs{}, RefreshConfig{Dir: s.dir, Now: func() time.Time { return s.now }, Timeout: 50 * time.Millisecond})
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("a hung fetch: %v after %s", err, time.Since(start))
+	}
+	after, _ := os.ReadFile(filepath.Join(s.dir, IndexFile))
+	if string(before) != string(after) {
+		t.Error("the last index changed")
+	}
+	if w := Read(s.dir).Warning; !strings.Contains(w, "no end within 50ms, cut off") || !strings.Contains(w, "the page uses the copy of") {
+		t.Errorf("warning: %q", w)
+	}
+}

@@ -35,6 +35,10 @@ type RefreshConfig struct {
 	Repo string // Repo when ""
 	Now  func() time.Time
 	Log  io.Writer
+	// Timeout bounds the whole refresh, well inside the unit's own limit,
+	// so a fetch that hangs ends as a warning, never as a unit killed with
+	// none written. 10 minutes when 0.
+	Timeout time.Duration
 }
 
 // Refresh fetches TheDiscDB's data afresh - a shallow clone of only the
@@ -56,9 +60,17 @@ func Refresh(ctx context.Context, r run.Runner, c RefreshConfig) error {
 	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
 		return err
 	}
+	if c.Timeout == 0 {
+		c.Timeout = 10 * time.Minute
+	}
 	tmp := filepath.Join(c.Dir, checkout)
 	defer os.RemoveAll(tmp)
-	err := refresh(ctx, r, c, tmp, logf)
+	rctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	err := refresh(rctx, r, c, tmp, logf)
+	if err != nil && errors.Is(rctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("no end within %s, cut off: %w", c.Timeout, err)
+	}
+	cancel()
 	warning := filepath.Join(c.Dir, WarningFile)
 	if err == nil {
 		if rmErr := os.Remove(warning); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {

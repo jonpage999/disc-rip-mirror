@@ -1,0 +1,152 @@
+// Package mkvmerge keeps a rip's chosen streams and marks them: mkvmerge
+// rewrites MakeMKV's file with only the kept tracks, the default audio
+// flagged default and forced subtitles flagged forced.
+package mkvmerge
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"disc-rip/internal/makemkv"
+	"disc-rip/internal/run"
+	"disc-rip/internal/tracks"
+)
+
+// Track is one track as `mkvmerge -J` reports it.
+type Track struct {
+	ID         int    `json:"id"`
+	Type       string `json:"type"` // video, audio, subtitles
+	Properties struct {
+		Language string `json:"language"`
+		Default  bool   `json:"default_track"`
+		Forced   bool   `json:"forced_track"`
+	} `json:"properties"`
+}
+
+// File is a file as `mkvmerge -J` reports it.
+type File struct {
+	Container struct {
+		Recognized bool `json:"recognized"`
+		Properties struct {
+			Duration int64 `json:"duration"` // nanoseconds
+		} `json:"properties"`
+	} `json:"container"`
+	Tracks []Track `json:"tracks"`
+}
+
+func (f File) Duration() time.Duration { return time.Duration(f.Container.Properties.Duration) }
+
+// Identify reads a file's tracks.
+func Identify(ctx context.Context, r run.Runner, path string) (File, error) {
+	var f File
+	out, err := r.Run(ctx, "mkvmerge", "-J", path)
+	if err != nil {
+		return f, err
+	}
+	if err := json.Unmarshal(out, &f); err != nil {
+		return f, fmt.Errorf("mkvmerge -J %s: %v", path, err)
+	}
+	if !f.Container.Recognized {
+		return f, fmt.Errorf("mkvmerge doesn't recognise %s", path)
+	}
+	return f, nil
+}
+
+func kindOf(k makemkv.Kind) string {
+	switch k {
+	case makemkv.Video:
+		return "video"
+	case makemkv.Audio:
+		return "audio"
+	case makemkv.Subtitles:
+		return "subtitles"
+	}
+	return string(k)
+}
+
+// Match checks MakeMKV wrote every stream of the title, in order - track i
+// is stream i (settings.conf selects every stream) - by type, and by
+// English where either side says it. Anything else and the plan's track
+// numbers would point at the wrong tracks.
+func Match(t makemkv.Title, f File) error {
+	if len(f.Tracks) != len(t.Streams) {
+		return fmt.Errorf("the rip has %d tracks, the title %d streams", len(f.Tracks), len(t.Streams))
+	}
+	for i, s := range t.Streams {
+		tr := f.Tracks[i]
+		if tr.Type != kindOf(s.Kind) {
+			return fmt.Errorf("track %d is %s, stream %d %s", tr.ID, tr.Type, i, s.Kind)
+		}
+		if s.Kind != makemkv.Video && (s.Lang == tracks.English) != (tr.Properties.Language == tracks.English) {
+			return fmt.Errorf("track %d is %q, stream %d %q", tr.ID, tr.Properties.Language, i, s.Lang)
+		}
+	}
+	return nil
+}
+
+// Args is mkvmerge's command line writing out from in with only the
+// plan's tracks, marked. Track IDs are stream indexes (Match holds that).
+func Args(p tracks.Plan, in, out string) []string {
+	var video, audio, subs []string
+	args := []string{"-o", out}
+	for _, c := range p.Keep {
+		id := strconv.Itoa(c.Stream.Index)
+		switch c.Stream.Kind {
+		case makemkv.Video:
+			video = append(video, id)
+		case makemkv.Audio:
+			audio = append(audio, id)
+			args = append(args, "--default-track-flag", id+":"+flag(c.Default))
+		case makemkv.Subtitles:
+			subs = append(subs, id)
+			// No subtitle is shown by default; a forced one is shown
+			// when its audio plays, by the forced flag.
+			args = append(args, "--default-track-flag", id+":0", "--forced-display-flag", id+":"+flag(c.Forced))
+		}
+	}
+	args = append(args, "--video-tracks", list(video), "--audio-tracks", list(audio))
+	if len(subs) == 0 {
+		args = append(args, "--no-subtitles")
+	} else {
+		args = append(args, "--subtitle-tracks", list(subs))
+	}
+	return append(args, in)
+}
+
+func flag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func list(ids []string) string { return strings.Join(ids, ",") }
+
+// Check holds the written file to the plan: the kept tracks in order,
+// the default and forced flags, and a length within two seconds of the
+// title's.
+func Check(p tracks.Plan, want time.Duration, f File) error {
+	if len(f.Tracks) != len(p.Keep) {
+		return fmt.Errorf("written with %d tracks, %d planned", len(f.Tracks), len(p.Keep))
+	}
+	for i, c := range p.Keep {
+		tr := f.Tracks[i]
+		if tr.Type != kindOf(c.Stream.Kind) {
+			return fmt.Errorf("track %d is %s, planned %s", i, tr.Type, c.Stream.Kind)
+		}
+		if c.Stream.Kind == makemkv.Audio && tr.Properties.Default != c.Default {
+			return fmt.Errorf("track %d default=%v, planned %v", i, tr.Properties.Default, c.Default)
+		}
+		if c.Stream.Kind == makemkv.Subtitles && tr.Properties.Forced != c.Forced {
+			return fmt.Errorf("track %d forced=%v, planned %v", i, tr.Properties.Forced, c.Forced)
+		}
+	}
+	if d := f.Duration() - want; d > 2*time.Second || d < -2*time.Second {
+		return fmt.Errorf("%s long, the title %s", f.Duration().Round(time.Second), want)
+	}
+	return nil
+}

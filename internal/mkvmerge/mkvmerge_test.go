@@ -1,0 +1,136 @@
+package mkvmerge
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"disc-rip/internal/makemkv"
+	"disc-rip/internal/run"
+	"disc-rip/internal/tracks"
+)
+
+func film(t *testing.T) makemkv.Title {
+	t.Helper()
+	f, err := os.Open("../makemkv/testdata/film-bluray.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	d, err := makemkv.Parse(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.Titles[0]
+}
+
+// identifyJSON is `mkvmerge -J` for tracks given as type:lang[:d][:f].
+func identifyJSON(dur time.Duration, specs ...string) string {
+	var ts []string
+	for i, s := range specs {
+		p := strings.Split(s, ":")
+		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v}}`,
+			i, p[0], p[1], strings.Contains(s, ":d"), strings.Contains(s, ":f")))
+	}
+	return fmt.Sprintf(`{"container":{"recognized":true,"properties":{"duration":%d}},"tracks":[%s]}`, dur, strings.Join(ts, ","))
+}
+
+// The rip as MakeMKV writes it: every stream, MKV's own language codes.
+var filmRip = []string{"video:und", "audio:fre", "audio:fre", "audio:eng", "audio:eng", "audio:ger",
+	"subtitles:eng", "subtitles:fre", "subtitles:eng", "subtitles:fre", "subtitles:ger"}
+
+func TestMatchAndArgs(t *testing.T) {
+	ti := film(t)
+	r := &run.Fake{On: func(line string) ([]byte, error, bool) {
+		if line == "mkvmerge -J /w/raw.mkv" {
+			return []byte(identifyJSON(ti.Duration, filmRip...)), nil, true
+		}
+		return nil, nil, false
+	}}
+	f, err := Identify(context.Background(), r, "/w/raw.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Match(ti, f); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(Args(tracks.Choose(ti), "/w/raw.mkv", "/w/out.mkv"), " ")
+	want := "-o /w/out.mkv" +
+		" --default-track-flag 1:1 --default-track-flag 2:0 --default-track-flag 3:0 --default-track-flag 4:0" +
+		" --default-track-flag 6:0 --forced-display-flag 6:0" +
+		" --default-track-flag 8:0 --forced-display-flag 8:1" +
+		" --default-track-flag 9:0 --forced-display-flag 9:1" +
+		" --video-tracks 0 --audio-tracks 1,2,3,4 --subtitle-tracks 6,8,9 /w/raw.mkv"
+	if got != want {
+		t.Errorf("args\n got %s\nwant %s", got, want)
+	}
+}
+
+// A rip that doesn't line up with the title is refused, never filtered.
+func TestMatchRefusesAMismatch(t *testing.T) {
+	ti := film(t)
+	for name, specs := range map[string][]string{
+		"a track short": filmRip[:10],
+		"types moved":   append([]string{"audio:fre", "video:und"}, filmRip[2:]...),
+		"English moved": append(append([]string{}, filmRip[:3]...), append([]string{"audio:spa"}, filmRip[4:]...)...),
+	} {
+		r := &run.Fake{On: func(string) ([]byte, error, bool) { return []byte(identifyJSON(ti.Duration, specs...)), nil, true }}
+		f, err := Identify(context.Background(), r, "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Match(ti, f); err == nil {
+			t.Errorf("%s: matched", name)
+		}
+	}
+}
+
+func TestIdentifyRefusesAnUnrecognisedFile(t *testing.T) {
+	r := &run.Fake{On: func(string) ([]byte, error, bool) { return []byte(`{"container":{"recognized":false}}`), nil, true }}
+	if _, err := Identify(context.Background(), r, "x"); err == nil {
+		t.Error("accepted")
+	}
+}
+
+// The written file against the plan: flags, order and length.
+func TestCheck(t *testing.T) {
+	ti := film(t)
+	p := tracks.Choose(ti)
+	good := []string{"video:und", "audio:fre:d", "audio:fre", "audio:eng", "audio:eng", "subtitles:eng", "subtitles:eng:f", "subtitles:fre:f"}
+	check := func(d time.Duration, specs []string) error {
+		r := &run.Fake{On: func(string) ([]byte, error, bool) { return []byte(identifyJSON(d, specs...)), nil, true }}
+		f, _ := Identify(context.Background(), r, "x")
+		return Check(p, ti.Duration, f)
+	}
+	if err := check(ti.Duration+time.Second, good); err != nil {
+		t.Errorf("good: %v", err)
+	}
+	if err := check(ti.Duration-5*time.Second, good); err == nil {
+		t.Error("5 s short passed")
+	}
+	noDefault := append([]string{}, good...)
+	noDefault[1] = "audio:fre"
+	if err := check(ti.Duration, noDefault); err == nil {
+		t.Error("no default passed")
+	}
+	notForced := append([]string{}, good...)
+	notForced[6] = "subtitles:eng"
+	if err := check(ti.Duration, notForced); err == nil {
+		t.Error("forced lost passed")
+	}
+	if err := check(ti.Duration, good[:7]); err == nil {
+		t.Error("a track short passed")
+	}
+}
+
+// No subtitle kept: mkvmerge is told none, never an empty list.
+func TestArgsWithNoSubtitles(t *testing.T) {
+	p := tracks.Choose(makemkv.Title{Streams: []makemkv.Stream{{Index: 0, Kind: makemkv.Video}, {Index: 1, Kind: makemkv.Audio, Lang: "eng"}}})
+	got := strings.Join(Args(p, "in", "out"), " ")
+	if got != "-o out --default-track-flag 1:1 --video-tracks 0 --audio-tracks 1 --no-subtitles in" {
+		t.Errorf("%s", got)
+	}
+}

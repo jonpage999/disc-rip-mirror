@@ -19,3 +19,12 @@ DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-r
 ## Tests
 
 `bin/test` - podman only.
+
+## The image
+
+`Containerfile` builds video-rip's image: MakeMKV 2.1 (makemkv-oss 2.1.1 from source,
+makemkv-bin 2.1.0's `makemkvcon`, each tarball checked by SHA-256), mkvmerge, eject and
+disc-rip, on Debian trixie (MakeMKV's binary needs glibc). Built 2026-12-22 (Tue):
+306 MB, `makemkvcon` 2.1.0 and `mkvmerge` v92.0 run in it. Building it accepts MakeMKV's
+EULA; the operator holds a purchased licence, and the key comes from the service's
+secrets at run time.

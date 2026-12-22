@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# bin/test [go test flags...] - format-check, vet, lint and unit-test the
+# app. Unprivileged; podman is the only host requirement. Modules come
+# from go.sum's pinned hashes into a named cache - fetched with the network
+# only when the cache lacks one - then every check runs without it. Extra
+# arguments go to `go test`, e.g. bin/test -run Retries.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# Tagged by the Containerfile's hash, and built only when that changes.
+image="localhost/disc-rip-dev:$(sha256sum "$repo/bin/test.Containerfile" | cut -c1-16)"
+if ! podman image exists "$image"; then
+  echo "==> building $image (first run after a change to bin/test.Containerfile)" >&2
+  podman build -t "$image" -f "$repo/bin/test.Containerfile" "$repo/bin" >&2
+  # Images of earlier Containerfiles, so they don't pile up. Best effort.
+  podman images --format '{{.Repository}}:{{.Tag}}' "${image%:*}" | grep -vxF "$image" |
+    xargs -r podman rmi >/dev/null 2>&1 || true
+fi
+
+# FAIL: lines are bold red on a terminal, never with NO_COLOR.
+red="" off=""
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+  red=$'\e[1;31m' off=$'\e[0m'
+fi
+# The named volumes keep the modules and Go's build and test caches between
+# runs; the checkout itself is mounted read-only. gofmt first: any file it
+# would change is a failure, named with the command that fixes it.
+mounts=(-v "$repo:/src:ro,Z" -v disc-rip-gomod:/go/pkg/mod -v disc-rip-gocache:/root/.cache)
+podman run --rm --log-driver none "${mounts[@]}" -w /src -e GOTOOLCHAIN=local \
+  "$image" go mod download >&2
+exec podman run --rm --log-driver none --network none "${mounts[@]}" \
+  -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=mod -e GOPROXY=off \
+  -e TEST_FIX="podman run --rm --network none -v $repo:/src:Z -w /src $image gofmt -w ." \
+  -e TEST_RED="$red" -e TEST_OFF="$off" \
+  "$image" sh -c '
+    if ! unformatted=$(gofmt -l .); then
+      printf "%sFAIL: gofmt could not read the Go sources - see its error above%s\n" "$TEST_RED" "$TEST_OFF" >&2
+      exit 1
+    fi
+    if [ -n "$unformatted" ]; then
+      printf "%sFAIL: not as gofmt formats them:%s\n%s\nTo fix: %s\n" "$TEST_RED" "$TEST_OFF" "$unformatted" "$TEST_FIX" >&2
+      exit 1
+    fi
+    go vet ./... && staticcheck ./... && go test "$@" ./...' test "$@"

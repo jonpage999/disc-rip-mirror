@@ -70,6 +70,27 @@ without one), and a form posted from another site is refused.
   answer the page didn't wait for is taken by the next filing. Once every file is in,
   filing records them in `filed.json` and removes the backup, rips and previews.
 
+## TheDiscDB
+
+`internal/discdb` (server-rebuild's `docs/proposals/thediscdb.md`): which film or series
+a disc is, and each title's part in it, from TheDiscDB's data (github.com/TheDiscDb/data,
+MIT).
+
+- `disc-rip thediscdb refresh --dir D`: a fresh shallow, blob-less, sparse clone of the
+  data's JSON (`metadata.json`, `release.json`, `discNN.json`) into `D/checkout.new`,
+  an index built from it (`D/index.json`, content hash -> discs), put in place of the
+  last, the clone removed. Any failure - no network, the repo gone or moved, more than a
+  tenth of the files unreadable, no disc, under half the last index's discs - keeps the
+  last index and writes `D/warning`; it exits 0 all the same.
+- The content hash: MD5 over the sizes of a Blu-ray's `BDMV/STREAM/*.m2ts` or a DVD's
+  `VIDEO_TS` VOB/IFO/BUP files, sorted by name, each as 8 little-endian bytes - from the
+  job's backup folder. Tested against two real discs' file lists.
+- The page (`--thediscdb D`): a disc whose hash is in the index is offered with a
+  **Use** button - the film or series, and each title paired (source file and segment
+  map, else length and size) as the film, an episode or skipped, marked `matched`. The
+  copy's state - a failed refresh, never fetched - is said on the page; no copy is a page
+  as before.
+
 ## The library tidy
 
 `disc-rip tidy --movies M --tv T` compares the libraries with the naming rule and

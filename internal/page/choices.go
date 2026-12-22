@@ -53,6 +53,9 @@ type TitleChoice struct {
 	Last      int    `json:"last,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Suggested bool   `json:"suggested,omitempty"`
+	// Matched is an answer set from TheDiscDB's record of the disc; it
+	// stays while the operator keeps it.
+	Matched bool `json:"matched,omitempty"`
 }
 
 func choicesPath(dir string) string { return filepath.Join(dir, "choices.json") }

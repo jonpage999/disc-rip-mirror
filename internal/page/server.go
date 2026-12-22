@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"disc-rip/internal/discdb"
 	"disc-rip/internal/job"
 	"disc-rip/internal/run"
 	"disc-rip/internal/tmdb"
@@ -56,7 +57,11 @@ type Server struct {
 	Rip       job.Config // for a title ripped again: its Log
 	Now       func() time.Time
 	Log       io.Writer
+	// DiscDB is the folder of TheDiscDB's copy (discdb.Refresh's): ""
+	// for a page without it.
+	DiscDB string
 
+	disc  discCopy
 	prev  previews
 	mu    sync.Mutex
 	state map[string]*jobState
@@ -95,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /job/{name}", s.jobPage)
 	m.HandleFunc("POST /job/{name}/identify", s.identify)
 	m.HandleFunc("POST /job/{name}/choose", s.choose)
+	m.HandleFunc("POST /job/{name}/thediscdb", s.useMatch)
 	m.HandleFunc("GET /job/{name}/review", s.review)
 	m.HandleFunc("POST /job/{name}/file", s.file)
 	m.HandleFunc("POST /job/{name}/rerip/{index}", s.rerip)
@@ -255,6 +261,9 @@ type titleRow struct {
 	Rerip    bool
 	Streams  []streamRow
 	Chosen   bool // the plan is the operator's own
+	// Pairs is TheDiscDB's record of the title in each match, by the
+	// match's place in the list; nil where it has none.
+	Pairs []*discdb.Title
 }
 
 type jobView struct {
@@ -270,6 +279,7 @@ type jobView struct {
 	Found    []tmdb.Result
 	FindErr  string
 	Frames   int
+	DiscDB   *discView // nil when the page runs without TheDiscDB
 }
 
 func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
@@ -277,8 +287,20 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 	v := jobView{Name: name, Res: res, Choices: c, State: s.stateOf(name), Filed: LoadFiled(res.Dir),
 		Search: s.TMDB != nil, Frames: Frames}
 	flags := Flags(res, c)
+	if v.Filed == nil {
+		v.DiscDB = s.discLookup(res)
+	}
 	for i, t := range res.Titles {
 		row := titleRow{Title: t, Choice: c.Titles[t.Index], Flags: flags[t.Index], Rerip: NeedsRerip(res, i, c.OriginalLang)}
+		if v.DiscDB != nil {
+			for _, m := range v.DiscDB.Matches {
+				var p *discdb.Title
+				if pt, ok := m.Pairs[t.Index]; ok {
+					p = &pt
+				}
+				row.Pairs = append(row.Pairs, p)
+			}
+		}
 		if d := discTitle(res, t.Index); d != nil {
 			row.Source, row.Segments, row.Bytes, row.Chapters = d.SourceFile, strings.Join(d.Segments, ","), d.Bytes, d.Chapters
 			row.Streams = streamRows(d, t.Plan)
@@ -407,6 +429,11 @@ func (s *Server) choose(w http.ResponseWriter, r *http.Request) {
 			if ch.Last <= ch.First {
 				ch.Last = 0
 			}
+		}
+		// TheDiscDB's answer kept as it was stays marked as its.
+		if old := c.Titles[t.Index]; old.Matched && old.Use == ch.Use && old.Season == ch.Season &&
+			old.First == ch.First && old.Last == ch.Last {
+			ch.Matched = true
 		}
 		c.Titles[t.Index] = ch
 	}

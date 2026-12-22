@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -111,5 +112,34 @@ func TestTidy(t *testing.T) {
 	}
 	if rc := cli(context.Background(), []string{"tidy"}, &run.Fake{}, &out, &errOut, nil); rc != 2 {
 		t.Errorf("no library: rc %d", rc)
+	}
+}
+
+// A refresh that can't reach the repo is never the service failing: exit
+// 0, the warning written and said.
+func TestTheDiscDBRefreshFailureExitsZero(t *testing.T) {
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	fake := &run.Fake{On: func(line string) ([]byte, error, bool) {
+		if strings.HasPrefix(line, "git clone ") {
+			return nil, errors.New("git clone: exit status 128"), true
+		}
+		return nil, nil, false
+	}}
+	rc := cli(context.Background(), []string{"thediscdb", "refresh", "--dir", dir, "--repo", "https://example.invalid/data.git"}, fake, &out, &errOut, nil)
+	if rc != 0 {
+		t.Fatalf("rc %d: %s", rc, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "WARNING: TheDiscDB: the refresh at ") ||
+		!strings.Contains(errOut.String(), "fetching https://example.invalid/data.git") {
+		t.Errorf("said: %s", errOut.String())
+	}
+	if b, err := os.ReadFile(dir + "/warning"); err != nil || !strings.Contains(string(b), "the page goes without it") {
+		t.Errorf("warning file: %q %v", b, err)
+	}
+	for _, args := range [][]string{{"thediscdb"}, {"thediscdb", "refresh"}, {"thediscdb", "fetch", "--dir", dir}} {
+		if rc := cli(context.Background(), args, fake, &out, &errOut, nil); rc != 2 {
+			t.Errorf("%v: rc %d", args, rc)
+		}
 	}
 }

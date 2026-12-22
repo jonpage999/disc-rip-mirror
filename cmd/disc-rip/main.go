@@ -4,6 +4,7 @@
 //	disc-rip run --device D --work W  back up, eject, rip and filter one disc
 //	disc-rip page --work W --movies M --tv T --filer F  the page that chooses and files
 //	disc-rip tidy --movies M --tv T  the renames the naming rule wants, changing nothing
+//	disc-rip thediscdb refresh --dir D  TheDiscDB's data fetched afresh and indexed
 //
 // A source is MakeMKV's: dev:/dev/sr1, file:<backup folder>, iso:<file>.
 package main
@@ -22,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"disc-rip/internal/discdb"
 	"disc-rip/internal/job"
 	"disc-rip/internal/makemkv"
 	"disc-rip/internal/page"
@@ -63,9 +65,11 @@ func statfs(path string) (uint64, error) {
 const usage = `usage:
   disc-rip info [--json] [--original-language fr] <source>
   disc-rip run --device <dev> --work <dir> [--min-length 2m] [--reserve-gib 50] [--original-language fr]
-  disc-rip page --work <dir> --movies <dir> --tv <dir> --filer <dir> [--listen 127.0.0.1:8080]
+  disc-rip page --work <dir> --movies <dir> --tv <dir> --filer <dir> [--listen 127.0.0.1:8080] [--thediscdb <dir>]
       (PAGE_PASSWORD from the environment, required; TMDB_TOKEN, TMDB's API read access token, for its search)
   disc-rip tidy [--movies <dir>] [--tv <dir>]
+  disc-rip thediscdb refresh --dir <dir> [--repo <url>]
+      (a refresh that fails keeps the last copy, says so in <dir>/warning, and exits 0)
 `
 
 func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer, free func(string) (uint64, error)) int {
@@ -170,6 +174,21 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			fmt.Fprint(out, rep.Text(lib.name))
 		}
 		return 0
+	case "thediscdb":
+		fl := flag.NewFlagSet("thediscdb", flag.ContinueOnError)
+		fl.SetOutput(errOut)
+		dir := fl.String("dir", "", "the copy's folder")
+		repo := fl.String("repo", discdb.Repo, "TheDiscDB's data")
+		if len(args) < 2 || args[1] != "refresh" || fl.Parse(args[2:]) != nil || fl.NArg() != 0 || *dir == "" {
+			fmt.Fprint(errOut, usage)
+			return 2
+		}
+		// A failed refresh is never a failure of the service: the page goes
+		// on with the last copy, or without one, and the warning says so.
+		if err := discdb.Refresh(ctx, r, discdb.RefreshConfig{Dir: *dir, Repo: *repo, Now: time.Now, Log: errOut}); err != nil {
+			fmt.Fprintf(errOut, "WARNING: %s\n", discdb.Read(*dir).Status())
+		}
+		return 0
 	case "page":
 		fs := flag.NewFlagSet("page", flag.ContinueOnError)
 		fs.SetOutput(errOut)
@@ -178,6 +197,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		tv := fs.String("tv", "", "the TV Shows library")
 		filer := fs.String("filer", "", "the folder the host's filer watches for plans")
 		listen := fs.String("listen", "127.0.0.1:8080", "the address the page listens on")
+		discDir := fs.String("thediscdb", "", "the folder of TheDiscDB's copy (thediscdb refresh's --dir)")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *work == "" || *movies == "" || *tv == "" || *filer == "" {
 			fmt.Fprint(errOut, usage)
 			return 2
@@ -188,7 +208,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			return 2
 		}
 		s := &page.Server{Work: *work, Lib: page.Libraries{Movies: *movies, TV: *tv}, Filer: *filer, Runner: r,
-			Password: pw, Rip: job.Config{Log: errOut, Now: time.Now}, Now: time.Now, Log: errOut}
+			Password: pw, Rip: job.Config{Log: errOut, Now: time.Now}, Now: time.Now, Log: errOut, DiscDB: *discDir}
 		if tok := os.Getenv("TMDB_TOKEN"); tok != "" {
 			s.TMDB = tmdb.New(tok)
 		} else {

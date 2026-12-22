@@ -39,8 +39,8 @@ func statfs(path string) (uint64, error) {
 }
 
 const usage = `usage:
-  disc-rip info [--json] <source>
-  disc-rip run --device <dev> --work <dir> [--min-length 2m] [--reserve-gib 50]
+  disc-rip info [--json] [--original-language fr] <source>
+  disc-rip run --device <dev> --work <dir> [--min-length 2m] [--reserve-gib 50] [--original-language fr]
 `
 
 func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer, free func(string) (uint64, error)) int {
@@ -53,6 +53,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		fs := flag.NewFlagSet("info", flag.ContinueOnError)
 		fs.SetOutput(errOut)
 		asJSON := fs.Bool("json", false, "the disc and plans as JSON")
+		lang := fs.String("original-language", "", "the film's original language (ISO 639-1), a fallback for the default audio")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
 			fmt.Fprint(errOut, usage)
 			return 2
@@ -67,10 +68,22 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			fmt.Fprintf(errOut, "error: %v\n", err)
 			return 1
 		}
+		// A backup folder's own navigation gives the disc's default audio;
+		// a drive read directly gives nothing until it is backed up.
+		hints := map[int]tracks.Hint{}
+		if dir, ok := strings.CutPrefix(fs.Arg(0), "file:"); ok {
+			hints = job.Hints(dir, d, *lang, func(f string, a ...any) { fmt.Fprintf(errOut, f+"\n", a...) })
+		}
+		hint := func(i int) tracks.Hint {
+			if h, ok := hints[i]; ok {
+				return h
+			}
+			return tracks.Hint{DiscRank: -1, OriginalLang: *lang}
+		}
 		if *asJSON {
 			plans := map[int]tracks.Plan{}
 			for _, t := range d.Titles {
-				plans[t.Index] = tracks.Choose(t)
+				plans[t.Index] = tracks.Choose(t, hint(t.Index))
 			}
 			enc := json.NewEncoder(out)
 			enc.SetIndent("", "  ")
@@ -80,7 +93,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			}{d, plans})
 			return 0
 		}
-		printInfo(out, d)
+		printInfo(out, d, hint)
 		return 0
 	case "run":
 		fs := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -89,12 +102,13 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		work := fs.String("work", "", "the work area")
 		minLen := fs.Duration("min-length", 2*time.Minute, "shorter titles aren't ripped")
 		reserve := fs.Uint64("reserve-gib", 50, "GiB the disk keeps free")
+		lang := fs.String("original-language", "", "the film's original language (ISO 639-1), a fallback for the default audio")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *dev == "" || *work == "" {
 			fmt.Fprint(errOut, usage)
 			return 2
 		}
 		res, err := job.Run(ctx, r, job.Config{
-			Device: *dev, Work: *work, MinLength: *minLen, Reserve: *reserve << 30,
+			Device: *dev, Work: *work, MinLength: *minLen, Reserve: *reserve << 30, OriginalLang: *lang,
 			Free: free, Now: time.Now, Log: errOut,
 		})
 		if err != nil {
@@ -111,7 +125,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 	return 2
 }
 
-func printInfo(w io.Writer, d *makemkv.Disc) {
+func printInfo(w io.Writer, d *makemkv.Disc, hint func(int) tracks.Hint) {
 	fmt.Fprintf(w, "%s - %s (%s)\n", d.Volume, d.Name, d.Type)
 	for _, t := range d.Titles {
 		src := t.SourceFile
@@ -120,7 +134,7 @@ func printInfo(w io.Writer, d *makemkv.Disc) {
 		}
 		fmt.Fprintf(w, "\nTitle %d  %s  %s  %d ch  %.1f GB  segments %s\n", t.Index, src, t.Duration,
 			t.Chapters, float64(t.Bytes)/1e9, strings.Join(t.Segments, ","))
-		p := tracks.Choose(t)
+		p := tracks.Choose(t, hint(t.Index))
 		for _, c := range p.Keep {
 			marks := ""
 			if c.Default {

@@ -32,9 +32,12 @@ type Config struct {
 	// Reserve is the free space the media disk keeps after the job's
 	// worst case: the backup, every rip, and one raw rip besides.
 	Reserve uint64
-	Free    func(path string) (uint64, error)
-	Now     func() time.Time
-	Log     io.Writer
+	// OriginalLang is the film's original language, when known (TMDB's
+	// ISO 639-1): a fallback for the default audio.
+	OriginalLang string
+	Free         func(path string) (uint64, error)
+	Now          func() time.Time
+	Log          io.Writer
 }
 
 // Title is what happened to one title.
@@ -158,6 +161,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 		return nil, fmt.Errorf("reading the backup: %w", err)
 	}
 	res.Disc = disc
+	hints := Hints(backup, disc, c.OriginalLang, c.logf)
 	seen := map[string]int{}
 	for _, t := range disc.Titles {
 		tr := Title{Index: t.Index, Duration: t.Duration}
@@ -171,7 +175,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 			if key != "" {
 				seen[key] = t.Index
 			}
-			tr.File, tr.Plan, err = ripTitle(ctx, r, c, res.Dir, backup, t)
+			tr.File, tr.Plan, err = ripTitle(ctx, r, c, res.Dir, backup, t, hints[t.Index])
 			tr.Status = "ripped"
 			if err != nil {
 				tr.Status = "FAIL: " + err.Error()
@@ -186,8 +190,8 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	return res, write(res)
 }
 
-func ripTitle(ctx context.Context, r run.Runner, c Config, dir, backup string, t makemkv.Title) (string, *tracks.Plan, error) {
-	plan := tracks.Choose(t)
+func ripTitle(ctx context.Context, r run.Runner, c Config, dir, backup string, t makemkv.Title, h tracks.Hint) (string, *tracks.Plan, error) {
+	plan := tracks.Choose(t, h)
 	if err := plan.Check(); err != nil {
 		return "", nil, err
 	}

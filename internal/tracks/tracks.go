@@ -28,22 +28,92 @@ type Plan struct {
 	Drop []makemkv.Stream `json:"drop"`
 }
 
-// Default is the disc's own default audio track: the first audio stream
-// in the title, the one a player starts with. A disc doesn't flag one;
-// MakeMKV's own "d" marks follow its language preferences, not the disc's.
-func Default(t makemkv.Title) (makemkv.Stream, bool) {
-	for _, s := range t.Streams {
-		if s.Kind == makemkv.Audio && !s.Has(makemkv.FlagCoreAudio) {
-			return s, true
+// Hint is what is known of a title's default audio beyond the streams:
+// the disc's own command (DiscRank, the stream's rank among the title's
+// audio streams, -1 for none) and the film's original language (from
+// TMDB, ISO 639-1 or 639-2, "" for unknown).
+type Hint struct {
+	DiscRank     int
+	DiscWhere    string
+	OriginalLang string
+}
+
+// NoHint is a title with nothing known but its streams.
+var NoHint = Hint{DiscRank: -1}
+
+// iso6391 maps the common two-letter codes TMDB gives to the three-letter
+// ones a disc's streams carry - both the bibliographic and terminological
+// forms where they differ.
+var iso6391 = map[string][]string{
+	"en": {"eng"}, "fr": {"fra", "fre"}, "de": {"deu", "ger"}, "es": {"spa"}, "it": {"ita"},
+	"ja": {"jpn"}, "zh": {"zho", "chi"}, "ko": {"kor"}, "ru": {"rus"}, "pt": {"por"},
+	"nl": {"nld", "dut"}, "sv": {"swe"}, "da": {"dan"}, "no": {"nor"}, "fi": {"fin"},
+	"pl": {"pol"}, "hi": {"hin"}, "cs": {"ces", "cze"}, "el": {"ell", "gre"}, "tr": {"tur"},
+	"he": {"heb"}, "ar": {"ara"}, "th": {"tha"}, "hu": {"hun"}, "is": {"isl", "ice"},
+}
+
+func langIs(code, lang string) bool {
+	if code == "" || lang == "" {
+		return false
+	}
+	if code == lang {
+		return true
+	}
+	for _, c := range iso6391[lang] {
+		if c == code {
+			return true
 		}
 	}
-	return makemkv.Stream{}, false
+	// A disc's bibliographic code against a terminological hint, or back.
+	for _, cs := range iso6391 {
+		in := func(x string) bool {
+			for _, c := range cs {
+				if c == x {
+					return true
+				}
+			}
+			return false
+		}
+		if in(code) && in(lang) {
+			return true
+		}
+	}
+	return false
+}
+
+// Default is the title's default audio track and why (the operator,
+// 2026-12-22): the disc's own Set Audio Stream command where it can be
+// read; with none, the first audio track in the film's original language;
+// failing that, the first audio track. MakeMKV's own "d" mark is not used:
+// it marks the first track it writes, not the disc's choice. A core split
+// from an HD track is never the default - its HD track is - nor is a
+// Blu-ray's secondary audio (commentary mixed in by the player), which a
+// disc's stream numbers don't count among the primary ones.
+func Default(t makemkv.Title, h Hint) (makemkv.Stream, string, bool) {
+	var audio []makemkv.Stream
+	for _, s := range t.Streams {
+		if s.Kind == makemkv.Audio && !s.Has(makemkv.FlagCoreAudio) && !s.Has(makemkv.FlagSecondaryAudio) {
+			audio = append(audio, s)
+		}
+	}
+	if len(audio) == 0 {
+		return makemkv.Stream{}, "", false
+	}
+	if h.DiscRank >= 0 && h.DiscRank < len(audio) {
+		return audio[h.DiscRank], "the disc's default audio (" + h.DiscWhere + ")", true
+	}
+	for _, s := range audio {
+		if langIs(s.Lang, h.OriginalLang) {
+			return s, "the default audio: the film's original language", true
+		}
+	}
+	return audio[0], "the default audio: the first track", true
 }
 
 // Choose applies the rule to one title.
-func Choose(t makemkv.Title) Plan {
+func Choose(t makemkv.Title, h Hint) Plan {
 	var p Plan
-	def, hasDef := Default(t)
+	def, defWhy, hasDef := Default(t, h)
 	video := false
 	keptAudio := map[int]bool{}
 	for i, s := range t.Streams {
@@ -66,7 +136,7 @@ func Choose(t makemkv.Title) Plan {
 					c.Why = "the core of the track before it"
 				}
 			case hasDef && s.Index == def.Index:
-				c.Default, c.Why = true, "the disc's default audio"
+				c.Default, c.Why = true, defWhy
 			case s.Lang == English && s.Commentary():
 				c.Why = "English commentary"
 			case s.Lang == English:

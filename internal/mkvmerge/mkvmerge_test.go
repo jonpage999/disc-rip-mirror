@@ -57,7 +57,7 @@ func TestMatchAndArgs(t *testing.T) {
 	if err := Match(ti, f); err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(Args(tracks.Choose(ti), "/w/raw.mkv", "/w/out.mkv"), " ")
+	got := strings.Join(Args(tracks.Choose(ti, tracks.NoHint), "/w/raw.mkv", "/w/out.mkv"), " ")
 	want := "-o /w/out.mkv" +
 		" --default-track-flag 1:1 --default-track-flag 2:0 --default-track-flag 3:0 --default-track-flag 4:0" +
 		" --default-track-flag 6:0 --forced-display-flag 6:0" +
@@ -98,7 +98,7 @@ func TestIdentifyRefusesAnUnrecognisedFile(t *testing.T) {
 // The written file against the plan: flags, order and length.
 func TestCheck(t *testing.T) {
 	ti := film(t)
-	p := tracks.Choose(ti)
+	p := tracks.Choose(ti, tracks.NoHint)
 	good := []string{"video:und", "audio:fre:d", "audio:fre", "audio:eng", "audio:eng", "subtitles:eng", "subtitles:eng:f", "subtitles:fre:f"}
 	check := func(d time.Duration, specs []string) error {
 		r := &run.Fake{On: func(string) ([]byte, error, bool) { return []byte(identifyJSON(d, specs...)), nil, true }}
@@ -128,7 +128,7 @@ func TestCheck(t *testing.T) {
 
 // No subtitle kept: mkvmerge is told none, never an empty list.
 func TestArgsWithNoSubtitles(t *testing.T) {
-	p := tracks.Choose(makemkv.Title{Streams: []makemkv.Stream{{Index: 0, Kind: makemkv.Video}, {Index: 1, Kind: makemkv.Audio, Lang: "eng"}}})
+	p := tracks.Choose(makemkv.Title{Streams: []makemkv.Stream{{Index: 0, Kind: makemkv.Video}, {Index: 1, Kind: makemkv.Audio, Lang: "eng"}}}, tracks.NoHint)
 	got := strings.Join(Args(p, "in", "out"), " ")
 	if got != "-o out --default-track-flag 1:1 --video-tracks 0 --audio-tracks 1 --no-subtitles in" {
 		t.Errorf("%s", got)

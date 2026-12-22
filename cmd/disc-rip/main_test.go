@@ -31,7 +31,7 @@ func TestInfoPrintsTitlesAndPlans(t *testing.T) {
 	for _, want := range []string{
 		"A_FRENCH_FILM - Un Film Français (Blu-ray disc)",
 		"Title 0  00800.mpls  1h52m7s  24 ch",
-		"keep  Audio     fra  A_TRUEHD       the disc's default audio [default]",
+		"keep  Audio     fra  A_TRUEHD       the default audio: the first track [default]",
 		"keep  Subtitles eng  S_HDMV/PGS     forced English subtitles [forced]",
 		"drop  Audio     deu  A_AC3",
 	} {
@@ -46,7 +46,7 @@ func TestInfoJSON(t *testing.T) {
 	if rc := cli(context.Background(), []string{"info", "--json", "file:/b"}, fakeInfo(t), &out, &errOut, nil); rc != 0 {
 		t.Fatalf("rc %d", rc)
 	}
-	if !strings.Contains(out.String(), `"why": "the disc's default audio"`) {
+	if !strings.Contains(out.String(), `"why": "the default audio: the first track"`) {
 		t.Errorf("%s", out.String())
 	}
 }

@@ -34,11 +34,11 @@ func kept(p Plan) map[int]Choice {
 // German dropped; English and forced subtitles kept, forced French too,
 // plain French and German dropped.
 func TestChooseByTheOperatorsRule(t *testing.T) {
-	p := Choose(bluray(t))
+	p := Choose(bluray(t), NoHint)
 	k := kept(p)
 	want := map[int]string{
 		0: "the video",
-		1: "the disc's default audio",
+		1: "the default audio: the first track",
 		2: "the core of the track before it",
 		3: "English audio",
 		4: "English commentary",
@@ -82,7 +82,7 @@ func TestCoreOfADroppedTrackIsDropped(t *testing.T) {
 		{Index: 2, Kind: makemkv.Audio, Lang: "deu", Flags: makemkv.FlagHasCoreAudio},
 		{Index: 3, Kind: makemkv.Audio, Lang: "deu", Flags: makemkv.FlagCoreAudio | makemkv.FlagDerivedStream},
 	}}
-	k := kept(Choose(ti))
+	k := kept(Choose(ti, NoHint))
 	if _, ok := k[2]; ok {
 		t.Error("German HD kept")
 	}
@@ -102,7 +102,7 @@ func TestEnglishDVDKeepsAll(t *testing.T) {
 		{Index: 1, Kind: makemkv.Audio, Lang: "eng"},
 		{Index: 2, Kind: makemkv.Subtitles, Lang: "eng"},
 	}}
-	p := Choose(ti)
+	p := Choose(ti, NoHint)
 	if len(p.Keep) != 3 || len(p.Drop) != 0 || !p.Keep[1].Default {
 		t.Errorf("%+v", p)
 	}
@@ -116,17 +116,17 @@ func TestForcedInAnotherLanguageDropped(t *testing.T) {
 		{Index: 1, Kind: makemkv.Audio, Lang: "eng"},
 		{Index: 2, Kind: makemkv.Subtitles, Lang: "spa", Flags: makemkv.FlagForcedSubtitles},
 		{Index: 3, Kind: makemkv.Subtitles, Lang: "eng", Flags: makemkv.FlagForcedSubtitles},
-	}})
+	}}, NoHint)
 	if len(p.Drop) != 1 || p.Drop[0].Index != 2 {
 		t.Errorf("%+v", p)
 	}
 }
 
 func TestCheckRefusesNoVideoOrAudio(t *testing.T) {
-	if err := Choose(makemkv.Title{Streams: []makemkv.Stream{{Kind: makemkv.Audio, Lang: "eng"}}}).Check(); err == nil {
+	if err := Choose(makemkv.Title{Streams: []makemkv.Stream{{Kind: makemkv.Audio, Lang: "eng"}}}, NoHint).Check(); err == nil {
 		t.Error("no video passed")
 	}
-	if err := Choose(makemkv.Title{Streams: []makemkv.Stream{{Kind: makemkv.Video}}}).Check(); err == nil {
+	if err := Choose(makemkv.Title{Streams: []makemkv.Stream{{Kind: makemkv.Video}}}, NoHint).Check(); err == nil {
 		t.Error("no audio passed")
 	}
 }
@@ -135,8 +135,45 @@ func TestCheckRefusesNoVideoOrAudio(t *testing.T) {
 func TestSecondVideoDropped(t *testing.T) {
 	p := Choose(makemkv.Title{Streams: []makemkv.Stream{
 		{Index: 0, Kind: makemkv.Video}, {Index: 1, Kind: makemkv.Video}, {Index: 2, Kind: makemkv.Audio},
-	}})
+	}}, NoHint)
 	if len(p.Drop) != 1 || p.Drop[0].Index != 1 {
 		t.Errorf("%+v", p)
+	}
+}
+
+// The default's chain: the disc's command, then the original language,
+// then the first track - a core or secondary audio never counted.
+func TestDefaultChain(t *testing.T) {
+	ti := makemkv.Title{Streams: []makemkv.Stream{
+		{Index: 0, Kind: makemkv.Video},
+		{Index: 1, Kind: makemkv.Audio, Lang: "eng", Flags: makemkv.FlagHasCoreAudio},
+		{Index: 2, Kind: makemkv.Audio, Lang: "eng", Flags: makemkv.FlagCoreAudio},
+		{Index: 3, Kind: makemkv.Audio, Lang: "eng", Flags: makemkv.FlagSecondaryAudio},
+		{Index: 4, Kind: makemkv.Audio, Lang: "fre"},
+		{Index: 5, Kind: makemkv.Audio, Lang: "ita"},
+	}}
+	for _, c := range []struct {
+		name  string
+		h     Hint
+		index int
+		why   string
+	}{
+		{"the disc's", Hint{DiscRank: 2, DiscWhere: "movie object 3", OriginalLang: "fr"}, 5, "the disc's default audio (movie object 3)"},
+		{"original, two-letter against bibliographic", Hint{DiscRank: -1, OriginalLang: "fr"}, 4, "the default audio: the film's original language"},
+		{"original, terminological against bibliographic", Hint{DiscRank: -1, OriginalLang: "fra"}, 4, "the default audio: the film's original language"},
+		{"a language not on the disc", Hint{DiscRank: -1, OriginalLang: "ja"}, 1, "the default audio: the first track"},
+		{"a disc rank past the streams", Hint{DiscRank: 7}, 1, "the default audio: the first track"},
+		{"nothing known", NoHint, 1, "the default audio: the first track"},
+	} {
+		s, why, ok := Default(ti, c.h)
+		if !ok || s.Index != c.index || why != c.why {
+			t.Errorf("%s: stream %d %q", c.name, s.Index, why)
+		}
+	}
+	// Chosen by language, the default keeps its core; the other tracks
+	// aren't the default.
+	k := kept(Choose(ti, Hint{DiscRank: -1, OriginalLang: "fr"}))
+	if !k[4].Default || k[1].Default || k[5].Why != "" {
+		t.Errorf("%+v", k)
 	}
 }

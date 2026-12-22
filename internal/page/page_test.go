@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -557,11 +557,13 @@ func TestAFilingStoppedGoesOn(t *testing.T) {
 	}
 
 	s.set(false, nil)
-	_, problems = Plan(res, c, s.lib)
-	if len(problems) != 1 || !strings.Contains(problems[0], "title 1: TV Shows already has") {
-		t.Fatalf("after the stop the plan says %q", problems)
+	// The moved title is carried on from the progress, not refused as
+	// one the library already has.
+	again, problems := Plan(res, c, s.lib)
+	if len(problems) > 0 || len(again) != 2 {
+		t.Fatalf("after the stop: %+v %q", again, problems)
 	}
-	if err := File(context.Background(), res, plan, s.srv.handoff(), s.srv.Now(), func(string, ...any) {}); err != nil {
+	if err := File(context.Background(), res, again, s.srv.handoff(), s.srv.Now(), func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	f := LoadFiled(s.dir)

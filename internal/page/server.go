@@ -44,18 +44,18 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 
 // Server is the page.
 type Server struct {
-	Work     string
-	Lib      Libraries
-	Filer    string // the hand-off folder the host's filer watches (Handoff)
+	Work  string
+	Lib   Libraries
+	Filer string // the hand-off folder the host's filer watches (Handoff)
 	// FilerWait is how long a filing waits for the filer's answer; 2
 	// minutes when unset - renames take moments.
 	FilerWait time.Duration
-	TMDB     *tmdb.Client // nil: no search, the title typed in
-	Runner   run.Runner
-	Password string
-	Rip      job.Config // for a title ripped again: its Log
-	Now      func() time.Time
-	Log      io.Writer
+	TMDB      *tmdb.Client // nil: no search, the title typed in
+	Runner    run.Runner
+	Password  string
+	Rip       job.Config // for a title ripped again: its Log
+	Now       func() time.Time
+	Log       io.Writer
 
 	prev  previews
 	mu    sync.Mutex

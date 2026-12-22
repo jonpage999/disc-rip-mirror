@@ -175,7 +175,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 			if key != "" {
 				seen[key] = t.Index
 			}
-			tr.File, tr.Plan, err = ripTitle(ctx, r, c, res.Dir, backup, t, hints[t.Index])
+			tr.File, tr.Plan, err = ripTitle(ctx, r, c, res.Dir, backup, t, tracks.Choose(t, hints[t.Index]))
 			tr.Status = "ripped"
 			if err != nil {
 				tr.Status = "FAIL: " + err.Error()
@@ -190,8 +190,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	return res, write(res)
 }
 
-func ripTitle(ctx context.Context, r run.Runner, c Config, dir, backup string, t makemkv.Title, h tracks.Hint) (string, *tracks.Plan, error) {
-	plan := tracks.Choose(t, h)
+func ripTitle(ctx context.Context, r run.Runner, c Config, dir, backup string, t makemkv.Title, plan tracks.Plan) (string, *tracks.Plan, error) {
 	if err := plan.Check(); err != nil {
 		return "", nil, err
 	}
@@ -266,11 +265,12 @@ func Load(dir string) (*Result, error) {
 	return &res, nil
 }
 
-// Rerip rips one title again from the job's backup with a new hint - the
-// film's original language, once it is known, where the disc set no
-// default - and writes the summary with its new plan. The title's earlier
+// Rerip rips one title again from the job's backup with a new plan - the
+// rule's, once the film's original language is known where the disc set
+// no default, or the operator's own choice of tracks - and writes the
+// summary with it. The title's earlier
 // file stays until the new one has passed every check.
-func Rerip(ctx context.Context, r run.Runner, c Config, res *Result, index int, h tracks.Hint) error {
+func Rerip(ctx context.Context, r run.Runner, c Config, res *Result, index int, plan tracks.Plan) error {
 	var t *makemkv.Title
 	for i := range res.Disc.Titles {
 		if res.Disc.Titles[i].Index == index {
@@ -299,7 +299,7 @@ func Rerip(ctx context.Context, r run.Runner, c Config, res *Result, index int, 
 	if err := os.MkdirAll(filepath.Join(res.Dir, "raw"), 0o755); err != nil {
 		return err
 	}
-	file, plan, err := ripTitle(ctx, r, c, res.Dir, backup, *t, h)
+	file, kept, err := ripTitle(ctx, r, c, res.Dir, backup, *t, plan)
 	os.Remove(filepath.Join(res.Dir, "raw"))
 	if err != nil {
 		if old != "" {
@@ -310,6 +310,6 @@ func Rerip(ctx context.Context, r run.Runner, c Config, res *Result, index int, 
 	if old != "" {
 		os.Remove(old + ".old")
 	}
-	res.Titles[slot].File, res.Titles[slot].Plan, res.Titles[slot].Status = file, plan, "ripped"
+	res.Titles[slot].File, res.Titles[slot].Plan, res.Titles[slot].Status = file, kept, "ripped"
 	return write(res)
 }

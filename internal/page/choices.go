@@ -251,7 +251,21 @@ func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 	}
 	movies := 0
 	seen := map[string]int{}
+	prog := loadProgress(res.Dir)
 	for _, t := range ripped(res) {
+		if prog.moved(t.Index) {
+			// Filed by a filing a stop cut short: the next goes on.
+			for _, f := range prog.Done {
+				if f.Index == t.Index {
+					out = append(out, f)
+					seen[f.Name] = t.Index
+				}
+			}
+			if c.Titles[t.Index].Use == UseMovie {
+				movies++
+			}
+			continue
+		}
 		ch, ok := c.Titles[t.Index]
 		if !ok || ch.Use == UseSkip || ch.Use == "" {
 			continue

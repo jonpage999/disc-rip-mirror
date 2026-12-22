@@ -74,6 +74,7 @@ func (s *Server) logf(f string, a ...any) {
 
 // Handler is the page's routes, behind its password.
 func (s *Server) Handler() http.Handler {
+	Recover(s.Work, s.logf)
 	s.prev.r = s.Runner
 	s.state = map[string]*jobState{}
 	m := http.NewServeMux()
@@ -85,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /job/{name}/review", s.review)
 	m.HandleFunc("POST /job/{name}/file", s.file)
 	m.HandleFunc("POST /job/{name}/rerip/{index}", s.rerip)
+	m.HandleFunc("POST /job/{name}/tracks/{index}", s.chooseTracks)
 	m.HandleFunc("GET /job/{name}/frame/{index}/{n}", s.frame)
 	m.HandleFunc("GET /job/{name}/clip/{index}", s.clip)
 	return s.guard(m)
@@ -239,6 +241,8 @@ type titleRow struct {
 	Choice   TitleChoice
 	Flags    []string
 	Rerip    bool
+	Streams  []streamRow
+	Chosen   bool // the plan is the operator's own
 }
 
 type jobView struct {
@@ -265,6 +269,8 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 		row := titleRow{Title: t, Choice: c.Titles[t.Index], Flags: flags[t.Index], Rerip: NeedsRerip(res, i, c.OriginalLang)}
 		if d := discTitle(res, t.Index); d != nil {
 			row.Source, row.Segments, row.Bytes, row.Chapters = d.SourceFile, strings.Join(d.Segments, ","), d.Bytes, d.Chapters
+			row.Streams = streamRows(d, t.Plan)
+			row.Chosen = t.Plan != nil && len(t.Plan.Keep) > 0 && t.Plan.Keep[0].Why == yourChoice
 			if row.Source == "" {
 				row.Source = "title " + d.Original
 			}
@@ -528,7 +534,11 @@ func (s *Server) rerip(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Rip
 	cfg.OriginalLang = c.OriginalLang
 	s.start(filepath.Base(res.Dir), fmt.Sprintf("ripping title %d again", index), func(ctx context.Context) (string, error) {
-		if err := job.Rerip(ctx, s.Runner, cfg, res, index, h); err != nil {
+		t := discTitle(res, index)
+		if t == nil {
+			return "", fmt.Errorf("the job has no title %d", index)
+		}
+		if err := job.Rerip(ctx, s.Runner, cfg, res, index, tracks.Choose(*t, h)); err != nil {
 			return "", err
 		}
 		os.RemoveAll(filepath.Join(res.Dir, "previews"))
@@ -585,4 +595,51 @@ func (s *Server) clip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, out)
+}
+
+// chooseTracks rips one title again from the backup with the streams the
+// operator ticked: keep-<title> (stream numbers), default-<title>,
+// forced-<title>.
+func (s *Server) chooseTracks(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	index, err := strconv.Atoi(r.PathValue("index"))
+	t := discTitle(res, index)
+	if err != nil || t == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	set := func(key string) map[int]bool {
+		m := map[int]bool{}
+		for _, v := range r.Form[fmt.Sprintf("%s-%d", key, index)] {
+			if n, err := strconv.Atoi(v); err == nil {
+				m[n] = true
+			}
+		}
+		return m
+	}
+	def, err := strconv.Atoi(r.Form.Get(fmt.Sprintf("default-%d", index)))
+	if err != nil {
+		def = -1
+	}
+	plan, err := ChosenPlan(*t, set("keep"), def, set("forced"))
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "title %d: %v", index, err)
+		return
+	}
+	cfg := s.Rip
+	s.start(filepath.Base(res.Dir), fmt.Sprintf("ripping title %d again with your tracks", index), func(ctx context.Context) (string, error) {
+		if err := job.Rerip(ctx, s.Runner, cfg, res, index, plan); err != nil {
+			return "", err
+		}
+		os.RemoveAll(filepath.Join(res.Dir, "previews"))
+		return fmt.Sprintf("title %d ripped again with your tracks", index), nil
+	})
+	s.back(w, r, res, "")
 }

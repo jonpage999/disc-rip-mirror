@@ -197,7 +197,7 @@ func TestRerip(t *testing.T) {
 	}
 	cfg := Config{Now: time.Now}
 	s.fake.Calls = nil
-	if err := Rerip(context.Background(), s.fake, cfg, loaded, 0, tracks.Hint{DiscRank: -1, OriginalLang: "fr"}); err != nil {
+	if err := Rerip(context.Background(), s.fake, cfg, loaded, 0, tracks.Choose(loaded.Disc.Titles[0], tracks.Hint{DiscRank: -1, OriginalLang: "fr"})); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.fake.Calls) != 4 || !strings.Contains(s.fake.Calls[0], "mkv file:"+filepath.Join(res.Dir, "backup")) {
@@ -212,17 +212,17 @@ func TestRerip(t *testing.T) {
 	}
 
 	s.rawJ = jsonTracks(filmLength, raw[:5]...)
-	if err := Rerip(context.Background(), s.fake, cfg, again, 0, tracks.NoHint); err == nil {
+	if err := Rerip(context.Background(), s.fake, cfg, again, 0, tracks.Choose(again.Disc.Titles[0], tracks.NoHint)); err == nil {
 		t.Fatal("a mismatched second rip passed")
 	}
 	if b, _ := os.ReadFile(again.Titles[0].File); string(b) != "filtered" {
 		t.Errorf("the first file is gone: %q", b)
 	}
-	if err := Rerip(context.Background(), s.fake, cfg, again, 9, tracks.NoHint); err == nil {
+	if err := Rerip(context.Background(), s.fake, cfg, again, 9, tracks.Plan{}); err == nil {
 		t.Error("a title the job hasn't was accepted")
 	}
 	os.RemoveAll(filepath.Join(res.Dir, "backup"))
-	if err := Rerip(context.Background(), s.fake, cfg, again, 0, tracks.NoHint); err == nil || !strings.Contains(err.Error(), "backup is gone") {
+	if err := Rerip(context.Background(), s.fake, cfg, again, 0, tracks.Choose(again.Disc.Titles[0], tracks.NoHint)); err == nil || !strings.Contains(err.Error(), "backup is gone") {
 		t.Errorf("no backup: %v", err)
 	}
 }

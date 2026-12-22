@@ -2,6 +2,7 @@ package page
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -434,5 +435,131 @@ func TestCopyFile(t *testing.T) {
 	}
 	if err := move(from, to); err == nil {
 		t.Error("moved over a file")
+	}
+}
+
+// A stop cuts a filing short (the account's systemd gives it 60 seconds):
+// the next start removes the half-made copy, and the next filing skips
+// the title already moved and files the rest.
+func TestAFilingCutShortGoesOn(t *testing.T) {
+	s := newScene(t, aSeries)
+	res := mustLoad(t, s.dir)
+	c := &Choices{Kind: tmdb.TV, Title: "Show", Year: 2020, Titles: map[int]TitleChoice{
+		1: {Use: UseEpisode, Season: 1, First: 1}, 2: {Use: UseEpisode, Season: 1, First: 2}}}
+	c.Save(s.dir)
+	plan, problems := Plan(res, c, s.lib)
+	if len(problems) > 0 || len(plan) != 2 {
+		t.Fatalf("%+v %q", plan, problems)
+	}
+	// Title 1 moved, title 2's copy half made when the stop came.
+	if err := move(plan[0].From, plan[0].To); err != nil {
+		t.Fatal(err)
+	}
+	half := tmpName(plan[1].To)
+	os.MkdirAll(filepath.Dir(half), 0o755)
+	os.WriteFile(half, []byte("hal"), 0o644)
+	progress{Done: plan[:1], Tmp: half}.save(s.dir)
+
+	var logged []string
+	Recover(s.work, func(f string, a ...any) { logged = append(logged, f) })
+	if _, err := os.Stat(half); err == nil || len(logged) != 1 {
+		t.Errorf("the half copy is left; logged %q", logged)
+	}
+	again, problems := Plan(res, c, s.lib)
+	if len(problems) > 0 || len(again) != 2 {
+		t.Fatalf("after the stop: %+v %q", again, problems)
+	}
+	if err := File(res, again, s.srv.Now(), func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	f := LoadFiled(s.dir)
+	if f == nil || len(f.Files) != 2 {
+		t.Errorf("record %+v", f)
+	}
+	if _, err := os.Stat(again[1].To); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(progressPath(s.dir)); err == nil {
+		t.Error("filing.json is left")
+	}
+}
+
+// A second rip cut short: the first file is put back.
+func TestRecoverPutsBackTheFirstRip(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	first := filepath.Join(s.dir, "titles", "title00.mkv")
+	os.Rename(first, first+".old")
+	os.WriteFile(first, []byte("half"), 0o644)
+	os.MkdirAll(filepath.Join(s.dir, "raw"), 0o755)
+	Recover(s.work, func(string, ...any) {})
+	if b, _ := os.ReadFile(first); !strings.HasPrefix(string(b), "film ") {
+		t.Errorf("first file %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "raw")); err == nil {
+		t.Error("raw is left")
+	}
+}
+
+// The operator's own tracks: what may be chosen, and the page ripping the
+// title again with them.
+func TestChosenTracks(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	title := mustLoad(t, s.dir).Disc.Titles[0]
+	var video, audio, core, sub = -1, -1, -1, -1
+	for _, st := range title.Streams {
+		switch {
+		case st.Kind == makemkv.Video && video < 0:
+			video = st.Index
+		case st.Kind == makemkv.Audio && st.Has(makemkv.FlagCoreAudio) && core < 0:
+			core = st.Index
+		case st.Kind == makemkv.Audio && !st.Has(makemkv.FlagCoreAudio) && audio < 0:
+			audio = st.Index
+		case st.Kind == makemkv.Subtitles && sub < 0:
+			sub = st.Index
+		}
+	}
+	keep := map[int]bool{video: true, audio: true, sub: true}
+	p, err := ChosenPlan(title, keep, audio, map[int]bool{sub: true})
+	if err != nil || len(p.Keep) != 3 || !p.Keep[1].Default || !p.Keep[2].Forced || p.Keep[0].Why != yourChoice {
+		t.Errorf("plan %+v %v", p, err)
+	}
+	for name, c := range map[string]struct {
+		keep   map[int]bool
+		def    int
+		forced map[int]bool
+		want   string
+	}{
+		"no default":       {keep, -1, nil, "no default audio"},
+		"default not kept": {map[int]bool{video: true, sub: true}, audio, nil, "isn't kept"},
+		"forced not kept":  {keep, audio, map[int]bool{999: true}, ""},
+		"forced audio":     {keep, audio, map[int]bool{audio: true}, "only subtitles are forced"},
+		"no video":         {map[int]bool{audio: true}, audio, nil, "no video"},
+	} {
+		_, err := ChosenPlan(title, c.keep, c.def, c.forced)
+		if c.want == "" {
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if core >= 0 {
+		k := map[int]bool{video: true, audio: true, core: true}
+		if _, err := ChosenPlan(title, k, core, nil); err == nil || !strings.Contains(err.Error(), "core") {
+			t.Errorf("a core as default: %v", err)
+		}
+	}
+	body := s.page("/job/" + jobName)
+	if !strings.Contains(body, "Choose other tracks") || !strings.Contains(body, `name="keep-0"`) {
+		t.Errorf("job page:\n%s", body)
+	}
+	form := url.Values{"keep-0": {fmt.Sprint(video), fmt.Sprint(audio)}, "default-0": {fmt.Sprint(audio)}}
+	s.post("/job/"+jobName+"/tracks/0", form)
+	s.srv.Wait()
+	if st := s.srv.stateOf(jobName); !strings.Contains(st.Err, "ripping title 0 again") {
+		t.Errorf("state %+v", st)
+	}
+	if w := s.do("POST", "/job/"+jobName+"/tracks/0", url.Values{"keep-0": {fmt.Sprint(audio)}}); w.Code != http.StatusBadRequest {
+		t.Errorf("a plan with no video: %d", w.Code)
 	}
 }

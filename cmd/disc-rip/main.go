@@ -166,8 +166,9 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		}
 		fmt.Fprintf(errOut, "==> the page on %s\n", *listen)
 		err := serve(ctx, *listen, s.Handler())
-		// A stop waits for a filing or a second rip still running: cut
-		// short, a library would keep a hidden part-copied file.
+		// A stop waits for a filing or a second rip still running, as long
+		// as the stop allows; one cut short is tidied at the next start
+		// (page.Recover).
 		fmt.Fprintln(errOut, "==> waiting for work in progress to finish")
 		s.Wait()
 		if err != nil {

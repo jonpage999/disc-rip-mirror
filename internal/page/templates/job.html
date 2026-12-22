@@ -53,6 +53,15 @@
 <label>to <input type="number" min="0" max="999" name="last-{{.Index}}" value="{{if .Choice.Last}}{{.Choice.Last}}{{end}}" placeholder="-"></label>
 <label>name <input name="name-{{.Index}}" value="{{.Choice.Name}}" size="30" placeholder="from TMDB"></label>{{end}}
 </fieldset>
+{{if not $.Filed}}<details><summary>Choose other tracks{{if .Chosen}} (these are your choice){{end}}</summary>
+<table class="plan"><thead><tr><th>Keep</th><th>Default audio</th><th>Forced</th><th>Stream</th></tr></thead><tbody>{{$t := .}}
+{{range .Streams}}<tr><td><input type="checkbox" name="keep-{{$t.Index}}" value="{{.Index}}" {{if .Kept}}checked{{end}}></td>
+<td>{{if and (eq .Kind "Audio") (not .Core)}}<input type="radio" name="default-{{$t.Index}}" value="{{.Index}}" {{if .Default}}checked{{end}}>{{end}}</td>
+<td>{{if eq .Kind "Subtitles"}}<input type="checkbox" name="forced-{{$t.Index}}" value="{{.Index}}" {{if .Forced}}checked{{end}}>{{end}}</td>
+<td>{{.Index}}: {{.Kind}} {{.Lang}} {{.Codec}}{{if .Channels}} {{.Channels}} ch{{end}}{{with .Name}} - {{.}}{{end}}{{if .Core}} [core of the track before]{{end}}</td></tr>{{end}}
+</tbody></table>
+<button formaction="/job/{{$.Name}}/tracks/{{.Index}}" {{if $.State.Busy}}disabled{{end}}>Rip title {{.Index}} again with these tracks</button>
+<small>From the disc's backup: minutes for a DVD title, longer for a Blu-ray film.</small></details>{{end}}
 {{if .Rerip}}<button formaction="/job/{{$.Name}}/rerip/{{.Index}}" {{if $.State.Busy}}disabled{{end}}>Rip title {{.Index}} again with the original language as default</button>{{end}}
 {{end}}
 </section>

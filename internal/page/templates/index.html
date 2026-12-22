@@ -1,0 +1,7 @@
+{{template "head" false}}
+<h1>Discs in the work area</h1>
+{{if .}}<table><thead><tr><th>Disc</th><th>Type</th><th>Ripped</th><th>Status</th></tr></thead><tbody>
+{{range .}}<tr><td><a href="/job/{{.Name}}">{{.Volume}}</a><br><small>{{.Name}}</small></td><td>{{.Type}}</td><td>{{.Ripped}}</td><td>{{.Status}}</td></tr>
+{{end}}</tbody></table>
+{{else}}<p>No ripped discs. Arm video-rip and put a disc in.</p>{{end}}
+{{template "foot"}}

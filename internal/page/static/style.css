@@ -1,0 +1,20 @@
+/* Every status is a word first; colour only repeats it (the operator is
+   colour deficient). */
+body { font: 15px/1.4 system-ui, sans-serif; margin: 0; color: #111; background: #fafafa; }
+header { background: #222; padding: .5em 1em; }
+header a { color: #fff; font-weight: bold; text-decoration: none; }
+main { padding: 1em; max-width: 1100px; }
+table { border-collapse: collapse; margin: .5em 0; }
+th, td { text-align: left; padding: .2em .6em; border-bottom: 1px solid #ddd; vertical-align: top; }
+tr.drop { color: #777; }
+section.title { border: 1px solid #ccc; background: #fff; padding: .5em 1em; margin: 1em 0; }
+.frames img { height: 90px; margin: 2px; background: #ddd; }
+.status { padding: .2em .5em; border-left: 4px solid #999; }
+.status.ok { border-color: #1a7f37; }
+.status.warn { border-color: #b8860b; background: #fff8dc; }
+.status.fail { border-color: #c00; background: #fee; }
+.status.busy { border-color: #555; background: #eee; }
+fieldset { border: 1px solid #ddd; }
+label { margin-right: .8em; white-space: nowrap; }
+small { color: #555; font-weight: normal; }
+ul.found form { margin: .3em 0; }

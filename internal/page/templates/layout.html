@@ -1,0 +1,10 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .}}<meta http-equiv="refresh" content="10">{{end}}
+<title>disc-rip</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><header><a href="/">disc-rip</a></header><main>{{end}}
+{{define "foot"}}</main></body></html>{{end}}
+{{define "state"}}{{if .Busy}}<p class="status busy"><b>BUSY:</b> {{.Busy}} - this page refreshes itself.</p>{{end}}
+{{if .Err}}<p class="status fail"><b>FAIL:</b> {{.Err}}</p>{{end}}
+{{if .Done}}<p class="status ok"><b>ok:</b> {{.Done}}</p>{{end}}{{end}}

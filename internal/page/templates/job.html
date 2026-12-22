@@ -1,0 +1,62 @@
+{{template "head" .State.Busy}}
+<h1>{{.Res.Disc.Volume}} <small>{{.Res.Disc.Type}}{{with .Res.Disc.Name}} - {{.}}{{end}}</small></h1>
+{{template "state" .State}}
+{{if .Filed}}<p class="status ok"><b>ok:</b> filed - <a href="/job/{{.Name}}/review">what was written</a>.</p>{{end}}
+
+<section class="identity">
+<h2>What the disc is</h2>
+{{if .Choices.Kind}}<p><b>{{if eq .Choices.Kind "tv"}}Series{{else}}Film{{end}}:</b> {{.Choices.Title}} ({{.Choices.Year}}){{with .Choices.TMDB}} - TMDB {{.}}{{end}}{{with .Choices.OriginalLang}} - original language {{.}}{{end}}</p>
+{{else}}<p class="status warn"><b>WARNING:</b> not identified yet.</p>{{end}}
+{{if .Search}}
+<form method="get" action="/job/{{.Name}}">
+<label>Find on TMDB <input name="find" value="{{.Find}}" size="40"></label>
+<label><input type="radio" name="kind" value="movie" {{if ne .FindKind "tv"}}checked{{end}}> film</label>
+<label><input type="radio" name="kind" value="tv" {{if eq .FindKind "tv"}}checked{{end}}> series</label>
+<button>Search</button></form>
+{{with .FindErr}}<p class="status fail"><b>FAIL:</b> {{.}}</p>{{end}}
+{{if .Found}}<ul class="found">{{range .Found}}
+<li><form method="post" action="/job/{{$.Name}}/identify"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="tmdb" value="{{.ID}}">
+<button>Use</button> <b>{{.Title}}</b> ({{if .Year}}{{.Year}}{{else}}no year{{end}}) - {{.OriginalLang}} <small>{{.Overview}}</small></form></li>
+{{end}}</ul>{{else if .FindKind}}<p>Nothing found.</p>{{end}}
+{{end}}
+<details {{if not .Search}}open{{end}}><summary>Type it in</summary>
+<form method="post" action="/job/{{.Name}}/identify">
+<label><input type="radio" name="kind" value="movie" checked> film</label>
+<label><input type="radio" name="kind" value="tv"> series</label>
+<label>Title <input name="title" value="{{.Choices.Title}}" required></label>
+<label>Year <input name="year" type="number" min="1870" max="2200" value="{{if .Choices.Year}}{{.Choices.Year}}{{end}}" required></label>
+<label>Original language <input name="original_language" size="4" placeholder="fr" value="{{.Choices.OriginalLang}}"></label>
+<button>Set</button></form></details>
+</section>
+
+<form method="post" action="/job/{{.Name}}/choose">
+<h2>Titles</h2>
+<p>A choice the page made itself is marked <b>suggested</b> until you save.</p>
+{{range .Titles}}
+<section class="title" id="t{{.Index}}">
+<h3>Title {{.Index}} <small>{{.Source}} - {{clock .Duration}} - {{.Chapters}} ch - {{gb .Bytes}}{{with .Segments}} - segments {{.}}{{end}}</small></h3>
+<p class="status {{if eq .Status "ripped"}}ok{{else if eq (printf "%.5s" .Status) "FAIL:"}}fail{{end}}">{{.Status}}</p>
+{{range .Flags}}<p class="status warn"><b>WARNING:</b> {{.}}</p>{{end}}
+{{if eq .Status "ripped"}}
+{{if .Plan}}<table class="plan"><tbody>{{range .Plan.Keep}}<tr><td>keep</td><td>{{.Stream.Kind}}</td><td>{{.Stream.Lang}}</td><td>{{.Stream.Codec}}</td><td>{{.Why}}{{if .Default}} [default]{{end}}{{if .Forced}} [forced]{{end}}</td></tr>{{end}}
+{{range .Plan.Drop}}<tr class="drop"><td>drop</td><td>{{.Kind}}</td><td>{{.Lang}}</td><td>{{.Codec}}</td><td></td></tr>{{end}}</tbody></table>{{end}}
+{{if not $.Filed}}
+<div class="frames">{{$t := .}}{{range seq $.Frames}}<img loading="lazy" alt="frame {{.}} of title {{$t.Index}}" src="/job/{{$.Name}}/frame/{{$t.Index}}/{{.}}">{{end}}</div>
+<details><summary>Play 20 seconds</summary><video controls preload="none" width="640" src="/job/{{$.Name}}/clip/{{.Index}}"></video></details>
+{{end}}
+<fieldset><legend>Use it as {{if .Choice.Suggested}}<b>suggested</b>{{end}}</legend>
+<label><input type="radio" name="use-{{.Index}}" value="skip" {{if or (eq .Choice.Use "skip") (eq .Choice.Use "")}}checked{{end}}> skip</label>
+{{if eq $.Choices.Kind "movie"}}<label><input type="radio" name="use-{{.Index}}" value="movie" {{if eq .Choice.Use "movie"}}checked{{end}}> the film</label>{{end}}
+{{if eq $.Choices.Kind "tv"}}<label><input type="radio" name="use-{{.Index}}" value="episode" {{if eq .Choice.Use "episode"}}checked{{end}}> episode</label>
+<label>season <input type="number" min="0" max="99" name="season-{{.Index}}" value="{{if eq .Choice.Use "episode"}}{{.Choice.Season}}{{else}}1{{end}}"></label>
+<label>episode <input type="number" min="1" max="999" name="first-{{.Index}}" value="{{if .Choice.First}}{{.Choice.First}}{{end}}"></label>
+<label>to <input type="number" min="0" max="999" name="last-{{.Index}}" value="{{if .Choice.Last}}{{.Choice.Last}}{{end}}" placeholder="-"></label>
+<label>name <input name="name-{{.Index}}" value="{{.Choice.Name}}" size="30" placeholder="from TMDB"></label>{{end}}
+</fieldset>
+{{if .Rerip}}<button formaction="/job/{{$.Name}}/rerip/{{.Index}}" {{if $.State.Busy}}disabled{{end}}>Rip title {{.Index}} again with the original language as default</button>{{end}}
+{{end}}
+</section>
+{{end}}
+{{if not .Filed}}<p><button name="next" value="save">Save</button> <button name="next" value="review">Save and review the files</button></p>{{end}}
+</form>
+{{template "foot"}}

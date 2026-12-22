@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -57,5 +58,35 @@ func TestUsage(t *testing.T) {
 		if rc := cli(context.Background(), args, &run.Fake{}, &out, &errOut, nil); rc != 2 || !strings.Contains(errOut.String(), "usage:") {
 			t.Errorf("%q: rc %d", args, rc)
 		}
+	}
+}
+
+func TestPageNeedsAPassword(t *testing.T) {
+	t.Setenv("PAGE_PASSWORD", "")
+	var out, errOut bytes.Buffer
+	args := []string{"page", "--work", "/w", "--movies", "/m", "--tv", "/t"}
+	if rc := cli(context.Background(), args, &run.Fake{}, &out, &errOut, nil); rc != 2 || !strings.Contains(errOut.String(), "no PAGE_PASSWORD") {
+		t.Errorf("rc %d: %s", rc, errOut.String())
+	}
+}
+
+func TestPageServes(t *testing.T) {
+	t.Setenv("PAGE_PASSWORD", "pw")
+	t.Setenv("TMDB_TOKEN", "")
+	var got string
+	serve = func(_ context.Context, addr string, h http.Handler) error {
+		got = addr
+		return nil
+	}
+	var out, errOut bytes.Buffer
+	args := []string{"page", "--work", "/w", "--movies", "/m", "--tv", "/t", "--listen", "0.0.0.0:8080"}
+	if rc := cli(context.Background(), args, &run.Fake{}, &out, &errOut, nil); rc != 0 || got != "0.0.0.0:8080" {
+		t.Errorf("rc %d, served on %q: %s", rc, got, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "WARNING: no TMDB_TOKEN") {
+		t.Errorf("no warning for a missing token: %s", errOut.String())
+	}
+	if rc := cli(context.Background(), []string{"page", "--work", "/w"}, &run.Fake{}, &out, &errOut, nil); rc != 2 {
+		t.Errorf("no libraries: rc %d", rc)
 	}
 }

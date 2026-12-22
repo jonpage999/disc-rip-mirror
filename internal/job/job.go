@@ -248,3 +248,68 @@ func (r *Result) Text() string {
 	}
 	return b.String()
 }
+
+// Load reads a job's summary from its folder.
+func Load(dir string) (*Result, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+	if err != nil {
+		return nil, err
+	}
+	var res Result
+	if err := json.Unmarshal(b, &res); err != nil {
+		return nil, fmt.Errorf("%s/summary.json: %w", dir, err)
+	}
+	if res.Disc == nil {
+		return nil, fmt.Errorf("%s/summary.json has no disc", dir)
+	}
+	res.Dir = dir
+	return &res, nil
+}
+
+// Rerip rips one title again from the job's backup with a new hint - the
+// film's original language, once it is known, where the disc set no
+// default - and writes the summary with its new plan. The title's earlier
+// file stays until the new one has passed every check.
+func Rerip(ctx context.Context, r run.Runner, c Config, res *Result, index int, h tracks.Hint) error {
+	var t *makemkv.Title
+	for i := range res.Disc.Titles {
+		if res.Disc.Titles[i].Index == index {
+			t = &res.Disc.Titles[i]
+		}
+	}
+	slot := -1
+	for i := range res.Titles {
+		if res.Titles[i].Index == index {
+			slot = i
+		}
+	}
+	if t == nil || slot < 0 {
+		return fmt.Errorf("the job has no title %d", index)
+	}
+	backup := filepath.Join(res.Dir, "backup")
+	if !exists(backup) {
+		return fmt.Errorf("the job's backup is gone - title %d can't be ripped again", index)
+	}
+	old := res.Titles[slot].File
+	if old != "" {
+		if err := os.Rename(old, old+".old"); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(res.Dir, "raw"), 0o755); err != nil {
+		return err
+	}
+	file, plan, err := ripTitle(ctx, r, c, res.Dir, backup, *t, h)
+	os.Remove(filepath.Join(res.Dir, "raw"))
+	if err != nil {
+		if old != "" {
+			os.Rename(old+".old", old)
+		}
+		return fmt.Errorf("ripping title %d again: %w", index, err)
+	}
+	if old != "" {
+		os.Remove(old + ".old")
+	}
+	res.Titles[slot].File, res.Titles[slot].Plan, res.Titles[slot].Status = file, plan, "ripped"
+	return write(res)
+}

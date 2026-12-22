@@ -2,6 +2,7 @@
 //
 //	disc-rip info <source>          the titles and the track plan for each
 //	disc-rip run --device D --work W  back up, eject, rip and filter one disc
+//	disc-rip page --work W --movies M --tv T  the page that chooses and files
 //
 // A source is MakeMKV's: dev:/dev/sr1, file:<backup folder>, iso:<file>.
 package main
@@ -12,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -20,7 +22,9 @@ import (
 
 	"disc-rip/internal/job"
 	"disc-rip/internal/makemkv"
+	"disc-rip/internal/page"
 	"disc-rip/internal/run"
+	"disc-rip/internal/tmdb"
 	"disc-rip/internal/tracks"
 )
 
@@ -28,6 +32,21 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(cli(ctx, os.Args[1:], run.Exec{Log: os.Stderr}, os.Stdout, os.Stderr, statfs))
+}
+
+// serve is the page's listener; tests replace it.
+var serve = func(ctx context.Context, addr string, h http.Handler) error {
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shut)
+	}()
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		return err
+	}
+	return nil
 }
 
 func statfs(path string) (uint64, error) {
@@ -41,6 +60,8 @@ func statfs(path string) (uint64, error) {
 const usage = `usage:
   disc-rip info [--json] [--original-language fr] <source>
   disc-rip run --device <dev> --work <dir> [--min-length 2m] [--reserve-gib 50] [--original-language fr]
+  disc-rip page --work <dir> --movies <dir> --tv <dir> [--listen 127.0.0.1:8080]
+      (PAGE_PASSWORD from the environment, required; TMDB_TOKEN, TMDB's API read access token, for its search)
 `
 
 func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer, free func(string) (uint64, error)) int {
@@ -117,6 +138,35 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		}
 		fmt.Fprint(out, res.Text())
 		if res.Failed() > 0 {
+			return 1
+		}
+		return 0
+	case "page":
+		fs := flag.NewFlagSet("page", flag.ContinueOnError)
+		fs.SetOutput(errOut)
+		work := fs.String("work", "", "the work area")
+		movies := fs.String("movies", "", "the Movies library")
+		tv := fs.String("tv", "", "the TV Shows library")
+		listen := fs.String("listen", "127.0.0.1:8080", "the address the page listens on")
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *work == "" || *movies == "" || *tv == "" {
+			fmt.Fprint(errOut, usage)
+			return 2
+		}
+		pw := os.Getenv("PAGE_PASSWORD")
+		if pw == "" {
+			fmt.Fprintln(errOut, "error: no PAGE_PASSWORD - the page files into the libraries, so it never runs without one")
+			return 2
+		}
+		s := &page.Server{Work: *work, Lib: page.Libraries{Movies: *movies, TV: *tv}, Runner: r,
+			Password: pw, Rip: job.Config{Log: errOut, Now: time.Now}, Now: time.Now, Log: errOut}
+		if tok := os.Getenv("TMDB_TOKEN"); tok != "" {
+			s.TMDB = tmdb.New(tok)
+		} else {
+			fmt.Fprintln(errOut, "WARNING: no TMDB_TOKEN - no search; each disc's title is typed in")
+		}
+		fmt.Fprintf(errOut, "==> the page on %s\n", *listen)
+		if err := serve(ctx, *listen, s.Handler()); err != nil {
+			fmt.Fprintf(errOut, "error: %v\n", err)
 			return 1
 		}
 		return 0

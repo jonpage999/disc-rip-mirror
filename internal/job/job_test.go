@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"disc-rip/internal/run"
+	"disc-rip/internal/tracks"
 )
 
 func jsonTracks(dur time.Duration, specs ...string) []byte {
@@ -179,5 +180,49 @@ func TestTheSameSegmentsAreRippedOnce(t *testing.T) {
 	}
 	if res.Titles[1].Status != "skipped: the same as title 0" {
 		t.Errorf("%+v", res.Titles[1])
+	}
+}
+
+// A title ripped again from the backup: the summary takes its new plan;
+// a failed second rip leaves the first file where it was.
+func TestRerip(t *testing.T) {
+	s := newScene(t)
+	res, err := s.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(res.Dir)
+	if err != nil || len(loaded.Titles) != 2 || loaded.Disc == nil {
+		t.Fatalf("load %v %+v", err, loaded)
+	}
+	cfg := Config{Now: time.Now}
+	s.fake.Calls = nil
+	if err := Rerip(context.Background(), s.fake, cfg, loaded, 0, tracks.Hint{DiscRank: -1, OriginalLang: "fr"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.fake.Calls) != 4 || !strings.Contains(s.fake.Calls[0], "mkv file:"+filepath.Join(res.Dir, "backup")) {
+		t.Errorf("calls %q", s.fake.Calls)
+	}
+	again, _ := Load(res.Dir)
+	if again.Titles[0].Plan == nil || !strings.Contains(again.Titles[0].Plan.Keep[1].Why, "original language") {
+		t.Errorf("plan %+v", again.Titles[0].Plan)
+	}
+	if exists(loaded.Titles[0].File+".old") || exists(filepath.Join(res.Dir, "raw")) {
+		t.Error("left a .old file or the raw folder")
+	}
+
+	s.rawJ = jsonTracks(filmLength, raw[:5]...)
+	if err := Rerip(context.Background(), s.fake, cfg, again, 0, tracks.NoHint); err == nil {
+		t.Fatal("a mismatched second rip passed")
+	}
+	if b, _ := os.ReadFile(again.Titles[0].File); string(b) != "filtered" {
+		t.Errorf("the first file is gone: %q", b)
+	}
+	if err := Rerip(context.Background(), s.fake, cfg, again, 9, tracks.NoHint); err == nil {
+		t.Error("a title the job hasn't was accepted")
+	}
+	os.RemoveAll(filepath.Join(res.Dir, "backup"))
+	if err := Rerip(context.Background(), s.fake, cfg, again, 0, tracks.NoHint); err == nil || !strings.Contains(err.Error(), "backup is gone") {
+		t.Errorf("no backup: %v", err)
 	}
 }

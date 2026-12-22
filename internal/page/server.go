@@ -1,0 +1,588 @@
+package page
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"disc-rip/internal/job"
+	"disc-rip/internal/run"
+	"disc-rip/internal/tmdb"
+	"disc-rip/internal/tracks"
+)
+
+//go:embed templates/*.html static/*
+var files embed.FS
+
+var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
+	"gb":   func(n int64) string { return fmt.Sprintf("%.1f GB", float64(n)/1e9) },
+	"join": strings.Join,
+	"seq": func(n int) []int {
+		s := make([]int, n)
+		for i := range s {
+			s[i] = i
+		}
+		return s
+	},
+	"clock": func(d time.Duration) string {
+		d = d.Round(time.Second)
+		return fmt.Sprintf("%d:%02d:%02d", int(d.Hours()), int(d.Minutes())%60, int(d.Seconds())%60)
+	},
+}).ParseFS(files, "templates/*.html"))
+
+// Server is the page.
+type Server struct {
+	Work     string
+	Lib      Libraries
+	TMDB     *tmdb.Client // nil: no search, the title typed in
+	Runner   run.Runner
+	Password string
+	Rip      job.Config // for a title ripped again: its Log
+	Now      func() time.Time
+	Log      io.Writer
+
+	prev  previews
+	mu    sync.Mutex
+	state map[string]*jobState
+	wg    sync.WaitGroup
+}
+
+// jobState is work running for a job, and how the last one ended.
+type jobState struct {
+	Busy string
+	Err  string
+	Done string
+}
+
+func (s *Server) logf(f string, a ...any) {
+	if s.Log != nil {
+		fmt.Fprintf(s.Log, f+"\n", a...)
+	}
+}
+
+// Handler is the page's routes, behind its password.
+func (s *Server) Handler() http.Handler {
+	s.prev.r = s.Runner
+	s.state = map[string]*jobState{}
+	m := http.NewServeMux()
+	m.Handle("GET /static/", http.FileServerFS(files))
+	m.HandleFunc("GET /{$}", s.index)
+	m.HandleFunc("GET /job/{name}", s.jobPage)
+	m.HandleFunc("POST /job/{name}/identify", s.identify)
+	m.HandleFunc("POST /job/{name}/choose", s.choose)
+	m.HandleFunc("GET /job/{name}/review", s.review)
+	m.HandleFunc("POST /job/{name}/file", s.file)
+	m.HandleFunc("POST /job/{name}/rerip/{index}", s.rerip)
+	m.HandleFunc("GET /job/{name}/frame/{index}/{n}", s.frame)
+	m.HandleFunc("GET /job/{name}/clip/{index}", s.clip)
+	return s.guard(m)
+}
+
+// Wait waits for work started in the background (tests).
+func (s *Server) Wait() { s.wg.Wait() }
+
+// guard asks for the password (any user name) and refuses a form posted
+// from another site, which a browser would send with the saved password.
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pw, ok := r.BasicAuth()
+		if !ok || subtle.ConstantTimeCompare([]byte(pw), []byte(s.Password)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="disc-rip", charset="UTF-8"`)
+			http.Error(w, "the page's password, please", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodPost {
+			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+				http.Error(w, "refused: a form from another site", http.StatusForbidden)
+				return
+			}
+			if o := r.Header.Get("Origin"); o != "" {
+				if u, err := url.Parse(o); err != nil || u.Host != r.Host {
+					http.Error(w, "refused: a form from another site", http.StatusForbidden)
+					return
+				}
+			}
+		}
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self'; media-src 'self'; style-src 'self'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// load finds a job by its folder's name: only a folder directly in the
+// work area holding a summary.
+func (s *Server) load(w http.ResponseWriter, r *http.Request) (*job.Result, bool) {
+	name := r.PathValue("name")
+	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		http.NotFound(w, r)
+		return nil, false
+	}
+	res, err := job.Load(filepath.Join(s.Work, name))
+	if err != nil {
+		http.NotFound(w, r)
+		return nil, false
+	}
+	return res, true
+}
+
+func (s *Server) stateOf(name string) jobState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st := s.state[name]; st != nil {
+		return *st
+	}
+	return jobState{}
+}
+
+// start runs work for a job in the background, one piece of work a job.
+func (s *Server) start(name, what string, work func(ctx context.Context) (string, error)) bool {
+	s.mu.Lock()
+	st := s.state[name]
+	if st == nil {
+		st = &jobState{}
+		s.state[name] = st
+	}
+	if st.Busy != "" {
+		s.mu.Unlock()
+		return false
+	}
+	st.Busy, st.Err, st.Done = what, "", ""
+	s.mu.Unlock()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		done, err := work(context.Background())
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st.Busy = ""
+		if err != nil {
+			st.Err = err.Error()
+			s.logf("FAIL: %s: %s: %v", name, what, err)
+		} else {
+			st.Done = done
+		}
+	}()
+	return true
+}
+
+func (s *Server) render(w http.ResponseWriter, name string, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := tmpl.ExecuteTemplate(w, name, data); err != nil {
+		s.logf("FAIL: rendering %s: %v", name, err)
+	}
+}
+
+func (s *Server) fail(w http.ResponseWriter, code int, format string, a ...any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	tmpl.ExecuteTemplate(w, "error.html", fmt.Sprintf(format, a...))
+}
+
+// jobRow is one job on the front page.
+type jobRow struct {
+	Name, Volume, Type, Status string
+	Ripped                     int
+}
+
+func (s *Server) index(w http.ResponseWriter, r *http.Request) {
+	entries, err := os.ReadDir(s.Work)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "can't read the work area: %v", err)
+		return
+	}
+	var rows []jobRow
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(s.Work, e.Name())
+		res, err := job.Load(dir)
+		if err != nil {
+			continue
+		}
+		row := jobRow{Name: e.Name(), Volume: res.Disc.Volume, Type: res.Disc.Type, Ripped: res.Ripped()}
+		switch st := s.stateOf(e.Name()); {
+		case st.Busy != "":
+			row.Status = "busy: " + st.Busy
+		case LoadFiled(dir) != nil:
+			row.Status = "filed"
+		case res.Ripped() == 0:
+			row.Status = "nothing ripped"
+		default:
+			row.Status = "waiting for a choice"
+		}
+		rows = append(rows, row)
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Name > rows[j].Name })
+	s.render(w, "index.html", rows)
+}
+
+// titleRow is one title on a job's page.
+type titleRow struct {
+	job.Title
+	Source   string
+	Segments string
+	Bytes    int64
+	Chapters int
+	Choice   TitleChoice
+	Flags    []string
+	Rerip    bool
+}
+
+type jobView struct {
+	Name     string
+	Res      *job.Result
+	Choices  *Choices
+	Titles   []titleRow
+	State    jobState
+	Filed    *Filed
+	Search   bool
+	Find     string
+	FindKind string
+	Found    []tmdb.Result
+	FindErr  string
+	Frames   int
+}
+
+func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
+	name := filepath.Base(res.Dir)
+	v := jobView{Name: name, Res: res, Choices: c, State: s.stateOf(name), Filed: LoadFiled(res.Dir),
+		Search: s.TMDB != nil, Frames: Frames}
+	flags := Flags(res, c)
+	for i, t := range res.Titles {
+		row := titleRow{Title: t, Choice: c.Titles[t.Index], Flags: flags[t.Index], Rerip: NeedsRerip(res, i, c.OriginalLang)}
+		if d := discTitle(res, t.Index); d != nil {
+			row.Source, row.Segments, row.Bytes, row.Chapters = d.SourceFile, strings.Join(d.Segments, ","), d.Bytes, d.Chapters
+			if row.Source == "" {
+				row.Source = "title " + d.Original
+			}
+		}
+		v.Titles = append(v.Titles, row)
+	}
+	return v
+}
+
+func (s *Server) jobPage(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	c, err := LoadChoices(res.Dir)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	c.Suggest(res)
+	v := s.view(r, res, c)
+	if q := strings.TrimSpace(r.URL.Query().Get("find")); q != "" && s.TMDB != nil {
+		v.Find, v.FindKind = q, r.URL.Query().Get("kind")
+		v.Found, err = s.TMDB.Search(r.Context(), v.FindKind, q)
+		if err != nil {
+			v.FindErr = err.Error()
+		}
+	} else {
+		v.Find = res.Disc.Name
+		if v.Find == "" {
+			v.Find = strings.ReplaceAll(res.Disc.Volume, "_", " ")
+		}
+	}
+	s.render(w, "job.html", v)
+}
+
+func (s *Server) back(w http.ResponseWriter, r *http.Request, res *job.Result, to string) {
+	http.Redirect(w, r, "/job/"+url.PathEscape(filepath.Base(res.Dir))+to, http.StatusSeeOther)
+}
+
+// identify sets the film or series: from a TMDB hit (kind and id), or
+// typed in (kind, title, year). A new identity drops the titles' earlier
+// answers, which were for the other.
+func (s *Server) identify(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	c, err := LoadChoices(res.Dir)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	kind := r.FormValue("kind")
+	if kind != tmdb.Movie && kind != tmdb.TV {
+		s.fail(w, http.StatusBadRequest, "a disc is a film (%q) or a series (%q)", tmdb.Movie, tmdb.TV)
+		return
+	}
+	next := Choices{Kind: kind, Titles: map[int]TitleChoice{}}
+	if id, _ := strconv.Atoi(r.FormValue("tmdb")); id > 0 && s.TMDB != nil {
+		d, err := s.TMDB.Details(r.Context(), kind, id)
+		if err != nil {
+			s.fail(w, http.StatusBadGateway, "%v", err)
+			return
+		}
+		next.TMDB, next.Title, next.Year, next.OriginalLang = d.ID, d.Title, d.Year, d.OriginalLang
+		if kind == tmdb.TV {
+			if eps, err := s.TMDB.Season(r.Context(), id, 1); err == nil {
+				next.Episodes = map[int][]tmdb.Episode{1: eps}
+			}
+		}
+	} else {
+		next.Title = strings.TrimSpace(r.FormValue("title"))
+		next.Year, _ = strconv.Atoi(r.FormValue("year"))
+		next.OriginalLang = strings.TrimSpace(r.FormValue("original_language"))
+		if next.Title == "" || next.Year == 0 {
+			s.fail(w, http.StatusBadRequest, "typed in, a disc needs its title and year")
+			return
+		}
+	}
+	if c.Kind == next.Kind {
+		next.Titles = c.Titles
+	}
+	if err := next.Save(res.Dir); err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	s.back(w, r, res, "")
+}
+
+// choose saves each title's answer from the form; the page's suggestions
+// it carried become the operator's own.
+func (s *Server) choose(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	c, err := LoadChoices(res.Dir)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.fail(w, http.StatusBadRequest, "%v", err)
+		return
+	}
+	num := func(k string, i int) int { n, _ := strconv.Atoi(r.Form.Get(fmt.Sprintf("%s-%d", k, i))); return n }
+	for _, t := range ripped(res) {
+		use := r.Form.Get(fmt.Sprintf("use-%d", t.Index))
+		switch use {
+		case UseSkip, UseMovie, UseEpisode:
+		case "":
+			continue
+		default:
+			s.fail(w, http.StatusBadRequest, "title %d: %q is not skip, movie or episode", t.Index, use)
+			return
+		}
+		ch := TitleChoice{Use: use}
+		if use == UseEpisode {
+			ch.Season, ch.First, ch.Last = num("season", t.Index), num("first", t.Index), num("last", t.Index)
+			ch.Name = strings.TrimSpace(r.Form.Get(fmt.Sprintf("name-%d", t.Index)))
+			if ch.Last <= ch.First {
+				ch.Last = 0
+			}
+		}
+		c.Titles[t.Index] = ch
+	}
+	s.fillNames(r.Context(), c)
+	if err := c.Save(res.Dir); err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	if r.Form.Get("next") == "review" {
+		s.back(w, r, res, "/review")
+		return
+	}
+	s.back(w, r, res, "")
+}
+
+// fillNames gives each episode with no name TMDB's, fetching the seasons
+// the titles name.
+func (s *Server) fillNames(ctx context.Context, c *Choices) {
+	if c.Kind != tmdb.TV {
+		return
+	}
+	for i, ch := range c.Titles {
+		if ch.Use != UseEpisode {
+			continue
+		}
+		if _, have := c.Episodes[ch.Season]; !have && s.TMDB != nil && c.TMDB > 0 {
+			if eps, err := s.TMDB.Season(ctx, c.TMDB, ch.Season); err == nil {
+				if c.Episodes == nil {
+					c.Episodes = map[int][]tmdb.Episode{}
+				}
+				c.Episodes[ch.Season] = eps
+			}
+		}
+		if ch.Name == "" {
+			name := c.EpisodeName(ch.Season, ch.First)
+			if ch.Last > ch.First {
+				if second := c.EpisodeName(ch.Season, ch.Last); second != "" && name != "" {
+					name += " & " + second
+				}
+			}
+			ch.Name = name
+			c.Titles[i] = ch
+		}
+	}
+}
+
+type reviewView struct {
+	Name     string
+	Res      *job.Result
+	Choices  *Choices
+	Files    []Filing
+	Problems []string
+	State    jobState
+	Filed    *Filed
+}
+
+func (s *Server) review(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	c, err := LoadChoices(res.Dir)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	name := filepath.Base(res.Dir)
+	v := reviewView{Name: name, Res: res, Choices: c, State: s.stateOf(name), Filed: LoadFiled(res.Dir)}
+	if v.Filed == nil {
+		v.Files, v.Problems = Plan(res, c, s.Lib)
+		for i := range res.Titles {
+			if NeedsRerip(res, i, c.OriginalLang) {
+				if ch := c.Titles[res.Titles[i].Index]; ch.Use == UseMovie || ch.Use == UseEpisode {
+					v.Problems = append(v.Problems, fmt.Sprintf(
+						"title %d: its default audio is the first track, not the film's original language (%s) - rip it again on the disc's page first",
+						res.Titles[i].Index, c.OriginalLang))
+				}
+			}
+		}
+	}
+	s.render(w, "review.html", v)
+}
+
+// file files the job in the background: a copy across mounts takes
+// minutes for a Blu-ray film.
+func (s *Server) file(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	if LoadFiled(res.Dir) != nil {
+		s.fail(w, http.StatusConflict, "this disc is filed already")
+		return
+	}
+	c, err := LoadChoices(res.Dir)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	plan, problems := Plan(res, c, s.Lib)
+	if len(problems) > 0 {
+		s.back(w, r, res, "/review")
+		return
+	}
+	s.start(filepath.Base(res.Dir), "filing", func(context.Context) (string, error) {
+		if err := File(res, plan, s.Now(), s.logf); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("filed %d file(s)", len(plan)), nil
+	})
+	s.back(w, r, res, "/review")
+}
+
+// rerip rips one title again from the backup with the film's original
+// language as the default audio's fallback.
+func (s *Server) rerip(w http.ResponseWriter, r *http.Request) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	c, err := LoadChoices(res.Dir)
+	if err != nil {
+		s.fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	backup := filepath.Join(res.Dir, "backup")
+	hints := job.Hints(backup, res.Disc, c.OriginalLang, s.logf)
+	h, ok := hints[index]
+	if !ok {
+		h = tracks.Hint{DiscRank: -1, OriginalLang: c.OriginalLang}
+	}
+	cfg := s.Rip
+	cfg.OriginalLang = c.OriginalLang
+	s.start(filepath.Base(res.Dir), fmt.Sprintf("ripping title %d again", index), func(ctx context.Context) (string, error) {
+		if err := job.Rerip(ctx, s.Runner, cfg, res, index, h); err != nil {
+			return "", err
+		}
+		os.RemoveAll(filepath.Join(res.Dir, "previews"))
+		return fmt.Sprintf("title %d ripped again", index), nil
+	})
+	s.back(w, r, res, "")
+}
+
+func (s *Server) rippedFile(w http.ResponseWriter, r *http.Request) (*job.Result, job.Title, bool) {
+	res, ok := s.load(w, r)
+	if !ok {
+		return nil, job.Title{}, false
+	}
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err == nil {
+		for _, t := range ripped(res) {
+			if t.Index == index {
+				if _, err := os.Stat(t.File); err == nil {
+					return res, t, true
+				}
+			}
+		}
+	}
+	http.NotFound(w, r)
+	return nil, job.Title{}, false
+}
+
+func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
+	res, t, ok := s.rippedFile(w, r)
+	if !ok {
+		return
+	}
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil || n < 0 || n >= Frames {
+		http.NotFound(w, r)
+		return
+	}
+	out, err := s.prev.frame(r.Context(), res.Dir, t.Index, n, t.File, t.Duration)
+	if err != nil {
+		http.Error(w, "the frame couldn't be made: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.ServeFile(w, r, out)
+}
+
+func (s *Server) clip(w http.ResponseWriter, r *http.Request) {
+	res, t, ok := s.rippedFile(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.prev.clip(r.Context(), res.Dir, t.Index, t.File, t.Duration)
+	if err != nil {
+		http.Error(w, "the clip couldn't be made: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.ServeFile(w, r, out)
+}

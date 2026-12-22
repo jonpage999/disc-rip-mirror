@@ -1,7 +1,7 @@
 # video-rip's image: MakeMKV's command-line tool built from its own Linux
 # tarballs (makemkv-oss from source, makemkv-bin's prebuilt makemkvcon - a
-# glibc binary, so a Debian base), mkvtoolnix's mkvmerge, eject, and
-# disc-rip. Each tarball is checked against its SHA-256, read 2026-12-22.
+# glibc binary, so a Debian base), mkvtoolnix's mkvmerge, eject, ffmpeg
+# (the page's stills and clips), and disc-rip. Each tarball is checked against its SHA-256, read 2026-12-22.
 # Building accepts MakeMKV's EULA (makemkv-bin's install asks for it): the
 # operator holds a purchased licence, and the key itself comes from the
 # service's secrets at run time, never this image.
@@ -33,9 +33,9 @@ RUN cd makemkv-bin-${MAKEMKV_BIN} && mkdir -p tmp && echo accepted > tmp/eula_ac
 
 FROM docker.io/library/debian:trixie-20261218-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      libssl3t64 libexpat1 zlib1g libavcodec61 mkvtoolnix eject ca-certificates && \
+      libssl3t64 libexpat1 zlib1g libavcodec61 mkvtoolnix eject ffmpeg ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/
 COPY --from=go /out/disc-rip /usr/local/bin/disc-rip
-RUN ldconfig && makemkvcon -r info disc:9999 >/dev/null 2>&1; command -v makemkvcon mkvmerge eject disc-rip
+RUN ldconfig && makemkvcon -r info disc:9999 >/dev/null 2>&1; command -v makemkvcon mkvmerge eject ffmpeg disc-rip
 ENTRYPOINT ["/usr/local/bin/disc-rip"]

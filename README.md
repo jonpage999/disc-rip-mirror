@@ -23,6 +23,33 @@ DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-r
   `TV Shows/<Show> (<Year>)/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv`, a
   colon as ` - `, Windows' forbidden characters dropped.
 
+## The page
+
+`disc-rip page --work W --movies M --tv T` is where a ripped disc is chosen and filed
+(`internal/page`). Behind a password (`PAGE_PASSWORD`, any user name; it never runs
+without one), and a form posted from another site is refused.
+
+- The front page lists the work area's discs, each with a status word: `waiting for a
+  choice`, `busy: ...`, `filed`, `nothing ripped`.
+- A disc's page: what it is - found on TMDB (`TMDB_TOKEN`, TMDB's API read access
+  token, sent as a header) or typed in - then one section per title with its source,
+  length, chapters, size, segments, status and track plan, six stills and a 20-second
+  clip (made by ffmpeg when first asked for, one at a time, kept until filing).
+- Each title is used as the film, an episode (season, number, a last number for two in
+  one file, its name - TMDB's when left blank) or skipped. The page suggests, marked
+  `suggested` until saved: for a film the longest title; for a series the titles within
+  a fifth of the commonest length, numbered on from the operator's last.
+- Flagged, as WARNING lines: a title the same length as another with its segments in
+  another order (a decoy, or another cut); a title whose default audio is only its first
+  track (the disc set none) where the film's original language now picks another - with
+  a button that rips it again from the backup.
+- The review lists every file filing will write, with its final name, and what stops it
+  (nothing identified, a name the library has - never overwritten - two titles to one
+  name, two titles as the film, a title still owed its second rip). Filing moves the
+  files in (a hard link where it can, otherwise a copy to a hidden name then a link, so
+  a half-copied file never appears), records them in `filed.json` and removes the
+  backup, rips and previews.
+
 ## Tests
 
 `bin/test` - podman only.

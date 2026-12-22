@@ -29,9 +29,9 @@
 <button>Set</button></form></details>
 </section>
 
-<form method="post" action="/job/{{.Name}}/choose">
+<form method="post" action="/job/{{.Name}}/choose" {{if and (eq .Choices.Kind "tv") (not .Filed)}}data-series{{end}}>
 <h2>Titles</h2>
-<p>A choice the page made itself is marked <b>suggested</b> until you save.</p>
+<p>A choice the page made itself is marked <b>suggested</b> until you save.{{if eq .Choices.Kind "tv"}} Drag a title onto another to put the episodes in that order: they are numbered again from the lowest, and a renumbered episode's name is filled in from TMDB again when you save.{{end}}</p>
 {{range .Titles}}
 <section class="title" id="t{{.Index}}">
 <h3>Title {{.Index}} <small>{{.Source}} - {{clock .Duration}} - {{.Chapters}} ch - {{gb .Bytes}}{{with .Segments}} - segments {{.}}{{end}}</small></h3>
@@ -68,4 +68,5 @@
 {{end}}
 {{if not .Filed}}<p><button name="next" value="save">Save</button> <button name="next" value="review">Save and review the files</button></p>{{end}}
 </form>
+<script src="/static/order.js" defer></script>
 {{template "foot"}}

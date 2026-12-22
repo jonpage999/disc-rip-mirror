@@ -8,6 +8,8 @@ table { border-collapse: collapse; margin: .5em 0; }
 th, td { text-align: left; padding: .2em .6em; border-bottom: 1px solid #ddd; vertical-align: top; }
 tr.drop { color: #777; }
 section.title { border: 1px solid #ccc; background: #fff; padding: .5em 1em; margin: 1em 0; }
+[data-series] section.title { cursor: grab; }
+section.title.dragging { opacity: .5; }
 .frames img { height: 90px; margin: 2px; background: #ddd; }
 .status { padding: .2em .5em; border-left: 4px solid #999; }
 .status.ok { border-color: #1a7f37; }

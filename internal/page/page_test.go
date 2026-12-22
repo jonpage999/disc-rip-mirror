@@ -183,7 +183,7 @@ func TestAFilmFiled(t *testing.T) {
 	if body := s.page("/"); !strings.Contains(body, "A_FRENCH_FILM") || !strings.Contains(body, "waiting for a choice") {
 		t.Errorf("index:\n%s", body)
 	}
-	if body := s.page("/job/" + jobName); !strings.Contains(body, "WARNING:</b> not identified yet") {
+	if body := s.page("/job/" + jobName); !strings.Contains(body, "WARNING:</b> not identified yet") || strings.Contains(body, "data-series") {
 		t.Errorf("unidentified:\n%s", body)
 	}
 	s.post("/job/"+jobName+"/identify", url.Values{"kind": {"movie"}, "title": {"Un Film: Français"}, "year": {"2001"}})
@@ -309,6 +309,13 @@ func TestASeriesFromTMDB(t *testing.T) {
 	}
 	s.post("/job/"+jobName+"/identify", url.Values{"kind": {"tv"}, "tmdb": {"5"}})
 	s.page("/job/" + jobName)
+	body := s.page("/job/" + jobName)
+	if !strings.Contains(body, "data-series") || !strings.Contains(body, `<script src="/static/order.js" defer>`) {
+		t.Errorf("no dragging on a series:\n%s", body)
+	}
+	if js := s.page("/static/order.js"); !strings.Contains(js, "function renumber()") {
+		t.Errorf("order.js: %.80s", js)
+	}
 	c, _ := LoadChoices(s.dir)
 	c.Suggest(mustLoad(t, s.dir))
 	want := map[int]TitleChoice{

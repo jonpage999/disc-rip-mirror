@@ -43,6 +43,10 @@ without one), and a form posted from another site is refused.
   another order (a decoy, or another cut); a title whose default audio is only its first
   track (the disc set none) where the film's original language now picks another - with
   a button that rips it again from the backup.
+- **Episode order by dragging** (`static/order.js`, a series disc): a title dropped on
+  another moves there, and the episodes are numbered again in the page's order from the
+  lowest, within each season; a renumbered episode's name is cleared, so saving fills
+  TMDB's in again. The numbers can always be typed instead.
 - **Other tracks** (the operator, 2026-12-22: a way to pick other tracks than the
   rule's): each title lists every stream on the disc, ticked as its plan has it; tick
   others, pick the default audio and the forced subtitles, and the title is ripped again

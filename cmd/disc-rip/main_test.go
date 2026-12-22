@@ -32,7 +32,7 @@ func TestInfoPrintsTitlesAndPlans(t *testing.T) {
 		"A_FRENCH_FILM - Un Film Français (Blu-ray disc)",
 		"Title 0  00800.mpls  1h52m7s  24 ch",
 		"keep  Audio     fra  A_TRUEHD       the disc's default audio [default]",
-		"keep  Subtitles eng  S_HDMV/PGS     forced subtitles [forced]",
+		"keep  Subtitles eng  S_HDMV/PGS     forced English subtitles [forced]",
 		"drop  Audio     deu  A_AC3",
 	} {
 		if !strings.Contains(out.String(), want) {

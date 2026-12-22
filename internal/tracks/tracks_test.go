@@ -43,8 +43,8 @@ func TestChooseByTheOperatorsRule(t *testing.T) {
 		3: "English audio",
 		4: "English commentary",
 		6: "English subtitles",
-		8: "forced subtitles",
-		9: "forced subtitles",
+		8: "forced English subtitles",
+		9: "forced subtitles in the default audio's language",
 	}
 	if len(k) != len(want) {
 		t.Errorf("kept %d streams, want %d: %+v", len(k), len(want), p.Keep)
@@ -104,6 +104,20 @@ func TestEnglishDVDKeepsAll(t *testing.T) {
 	}}
 	p := Choose(ti)
 	if len(p.Keep) != 3 || len(p.Drop) != 0 || !p.Keep[1].Default {
+		t.Errorf("%+v", p)
+	}
+}
+
+// Forced subtitles in a language that is neither English nor the default
+// audio's are dropped.
+func TestForcedInAnotherLanguageDropped(t *testing.T) {
+	p := Choose(makemkv.Title{Streams: []makemkv.Stream{
+		{Index: 0, Kind: makemkv.Video},
+		{Index: 1, Kind: makemkv.Audio, Lang: "eng"},
+		{Index: 2, Kind: makemkv.Subtitles, Lang: "spa", Flags: makemkv.FlagForcedSubtitles},
+		{Index: 3, Kind: makemkv.Subtitles, Lang: "eng", Flags: makemkv.FlagForcedSubtitles},
+	}})
+	if len(p.Drop) != 1 || p.Drop[0].Index != 2 {
 		t.Errorf("%+v", p)
 	}
 }

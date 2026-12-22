@@ -77,8 +77,10 @@ func Choose(t makemkv.Title) Plan {
 			}
 		case makemkv.Subtitles:
 			switch {
-			case s.Has(makemkv.FlagForcedSubtitles):
-				c.Forced, c.Why = true, "forced subtitles"
+			case s.Has(makemkv.FlagForcedSubtitles) && s.Lang == English:
+				c.Forced, c.Why = true, "forced English subtitles"
+			case s.Has(makemkv.FlagForcedSubtitles) && hasDef && s.Lang != "" && s.Lang == def.Lang:
+				c.Forced, c.Why = true, "forced subtitles in the default audio's language"
 			case s.Lang == English:
 				c.Why = "English subtitles"
 			}

@@ -53,15 +53,22 @@ without one), and a form posted from another site is refused.
   from the backup with them. The default must be a kept audio track (never an HD track's
   split core), and a plan needs a video and an audio track.
 - **A stop part-way** (a deploy or a reboot gives the page 60 seconds): the next start
-  removes a filing's half-made hidden copy (`filing.json` records it) and puts back the
-  first file of a title being ripped again; the next filing goes on from the files
-  already moved.
+  puts back the first file of a title being ripped again. A filing needs nothing: the
+  host's filer runs outside the page, and the next filing takes its answer.
 - The review lists every file filing will write, with its final name, and what stops it
   (nothing identified, a name the library has - never overwritten - two titles to one
-  name, two titles as the film, a title still owed its second rip). Filing moves the
-  files in (a hard link where it can, otherwise a copy to a hidden name then a link, so
-  a half-copied file never appears), records them in `filed.json` and removes the
-  backup, rips and previews.
+  name, two titles as the film, a title still owed its second rip). Filing hands the
+  files to **the host's filer** (operator, 2026-12-22 (Tue): music-ingest's way): the
+  page's work area and libraries are separate mounts, so a move there would be a copy -
+  minutes for a Blu-ray film. `page --filer F` names a folder the filer watches; the
+  page writes `<job>.plan` there, one file a line (`<title> TAB <path in the work area>
+  TAB movies|tv TAB <path in that library>`, nothing outside the job's own folder), and
+  waits up to 2 minutes for `<job>.done` (`ok TAB <title>`, or `fail TAB <title> TAB
+  <why>` at the first it can't move). The filer - the service's own account, on the
+  host, where the three are one filesystem - renames each file, never over one there.
+  What moved is kept in `filing.json`, so filing again goes on from the next file; an
+  answer the page didn't wait for is taken by the next filing. Once every file is in,
+  filing records them in `filed.json` and removes the backup, rips and previews.
 
 ## The library tidy
 

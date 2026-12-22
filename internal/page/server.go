@@ -46,6 +46,10 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 type Server struct {
 	Work     string
 	Lib      Libraries
+	Filer    string // the hand-off folder the host's filer watches (Handoff)
+	// FilerWait is how long a filing waits for the filer's answer; 2
+	// minutes when unset - renames take moments.
+	FilerWait time.Duration
 	TMDB     *tmdb.Client // nil: no search, the title typed in
 	Runner   run.Runner
 	Password string
@@ -64,6 +68,14 @@ type jobState struct {
 	Busy string
 	Err  string
 	Done string
+}
+
+func (s *Server) handoff() Handoff {
+	wait := s.FilerWait
+	if wait <= 0 {
+		wait = 2 * time.Minute
+	}
+	return Handoff{Dir: s.Filer, Work: s.Work, Lib: s.Lib, Timeout: wait}
 }
 
 func (s *Server) logf(f string, a ...any) {
@@ -478,8 +490,7 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 	s.render(w, "review.html", v)
 }
 
-// file files the job in the background: a copy across mounts takes
-// minutes for a Blu-ray film.
+// file files the job in the background, through the host's filer.
 func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 	res, ok := s.load(w, r)
 	if !ok {
@@ -499,8 +510,8 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 		s.back(w, r, res, "/review")
 		return
 	}
-	s.start(filepath.Base(res.Dir), "filing", func(context.Context) (string, error) {
-		if err := File(res, plan, s.Now(), s.logf); err != nil {
+	s.start(filepath.Base(res.Dir), "filing", func(ctx context.Context) (string, error) {
+		if err := File(ctx, res, plan, s.handoff(), s.Now(), s.logf); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("filed %d file(s)", len(plan)), nil

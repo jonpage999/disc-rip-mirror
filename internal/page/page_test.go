@@ -1,6 +1,7 @@
 package page
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,6 +34,11 @@ type scene struct {
 	fake *run.Fake
 	srv  *Server
 	h    http.Handler
+
+	filer    string         // the hand-off folder
+	refuse   map[int]string // a title the fake filer fails, and why
+	filerOff bool           // no filer running
+	mu       sync.Mutex
 }
 
 // aFilm is the French film's disc as MakeMKV read it, its film ripped
@@ -86,10 +94,75 @@ func newScene(t *testing.T, res func(dir string) *job.Result) *scene {
 	b, _ := json.Marshal(r)
 	os.WriteFile(filepath.Join(s.dir, "summary.json"), b, 0o644)
 	s.fake = &run.Fake{On: s.on}
-	s.srv = &Server{Work: s.work, Lib: s.lib, Runner: s.fake, Password: "pw",
+	s.filer = filepath.Join(t.TempDir(), "filer")
+	os.MkdirAll(s.filer, 0o755)
+	s.srv = &Server{Work: s.work, Lib: s.lib, Filer: s.filer, FilerWait: 5 * time.Second, Runner: s.fake, Password: "pw",
 		Now: func() time.Time { return time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC) }}
 	s.h = s.srv.Handler()
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			s.mu.Lock()
+			off := s.filerOff
+			s.mu.Unlock()
+			if !off {
+				s.fileOnce()
+			}
+		}
+	}()
 	return s
+}
+
+// fileOnce is the host's filer as tests/video-rip.test.sh holds the real
+// one to: each plan's files renamed in order - a link, then the work
+// area's name removed, never over a file there - stopping at the first
+// failure; its answer written whole, then the plan removed.
+func (s *scene) fileOnce() {
+	plans, _ := filepath.Glob(filepath.Join(s.filer, "*.plan"))
+	for _, p := range plans {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var out strings.Builder
+		for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+			f := strings.Split(line, "\t")
+			root := map[string]string{"movies": s.lib.Movies, "tv": s.lib.TV}[f[2]]
+			n, _ := strconv.Atoi(f[0])
+			s.mu.Lock()
+			why, refused := s.refuse[n]
+			s.mu.Unlock()
+			to := filepath.Join(root, f[3])
+			os.MkdirAll(filepath.Dir(to), 0o755)
+			if !refused {
+				if err := os.Link(filepath.Join(s.work, f[1]), to); err != nil {
+					why, refused = err.Error(), true
+				}
+			}
+			if refused {
+				fmt.Fprintf(&out, "fail\t%s\t%s\n", f[0], why)
+				break
+			}
+			os.Remove(filepath.Join(s.work, f[1]))
+			fmt.Fprintf(&out, "ok\t%s\n", f[0])
+		}
+		done := strings.TrimSuffix(p, ".plan") + ".done"
+		os.WriteFile(done+".tmp", []byte(out.String()), 0o644)
+		os.Rename(done+".tmp", done)
+		os.Remove(p)
+	}
+}
+
+func (s *scene) set(off bool, refuse map[int]string) {
+	s.mu.Lock()
+	s.filerOff, s.refuse = off, refuse
+	s.mu.Unlock()
 }
 
 // on fakes ffmpeg: it writes the file named last.
@@ -425,30 +498,37 @@ func TestPreviews(t *testing.T) {
 	}
 }
 
-// A copy across mounts (the container's libraries and work area are
-// separate binds) lands whole, never over a file already there.
-func TestCopyFile(t *testing.T) {
-	d := t.TempDir()
-	from, to := filepath.Join(d, "a"), filepath.Join(d, "b")
-	os.WriteFile(from, []byte("film"), 0o644)
-	if err := copyFile(from, to); err != nil {
-		t.Fatal(err)
+// What the page hands the filer: one line a file, each path beneath its
+// tree, and nothing outside the job's own folder.
+func TestThePlanItHandsTheFiler(t *testing.T) {
+	work := "/work"
+	h := Handoff{Work: work}
+	got, err := h.planLines(jobName, []Filing{
+		{Index: 0, From: work + "/" + jobName + "/titles/title00.mkv", Tree: "Movies", Name: "Un Film (2001)/Un Film (2001).mkv"},
+		{Index: 3, From: work + "/" + jobName + "/titles/title03.mkv", Tree: "TV Shows", Name: "Show (2020)/Season 01/Show (2020) - S01E02.mkv"},
+	})
+	want := "0\t" + jobName + "/titles/title00.mkv\tmovies\tUn Film (2001)/Un Film (2001).mkv\n" +
+		"3\t" + jobName + "/titles/title03.mkv\ttv\tShow (2020)/Season 01/Show (2020) - S01E02.mkv\n"
+	if err != nil || string(got) != want {
+		t.Errorf("plan %q %v, want %q", got, err, want)
 	}
-	if b, _ := os.ReadFile(to); string(b) != "film" {
-		t.Errorf("%q", b)
-	}
-	if err := copyFile(from, to); err == nil {
-		t.Error("copied over a file")
-	}
-	if err := move(from, to); err == nil {
-		t.Error("moved over a file")
+	for _, bad := range []Filing{
+		{Index: 1, From: work + "/other-job/titles/t.mkv", Tree: "Movies", Name: "a.mkv"},
+		{Index: 1, From: "/elsewhere/t.mkv", Tree: "Movies", Name: "a.mkv"},
+		{Index: 1, From: work + "/" + jobName + "/t.mkv", Tree: "Music", Name: "a.mkv"},
+		{Index: 1, From: work + "/" + jobName + "/t.mkv", Tree: "Movies", Name: "a\tb.mkv"},
+		{Index: 1, From: work + "/" + jobName + "/t.mkv", Tree: "Movies", Name: "a\nb.mkv"},
+	} {
+		if b, err := h.planLines(jobName, []Filing{bad}); err == nil {
+			t.Errorf("%+v planned as %q", bad, b)
+		}
 	}
 }
 
-// A stop cuts a filing short (the account's systemd gives it 60 seconds):
-// the next start removes the half-made copy, and the next filing skips
-// the title already moved and files the rest.
-func TestAFilingCutShortGoesOn(t *testing.T) {
+// A file the filer can't move stops the filing there: those before it
+// stay filed, the job keeps its rips, and filing again goes on from the
+// next one, never moving the first again.
+func TestAFilingStoppedGoesOn(t *testing.T) {
 	s := newScene(t, aSeries)
 	res := mustLoad(t, s.dir)
 	c := &Choices{Kind: tmdb.TV, Title: "Show", Year: 2020, Titles: map[int]TitleChoice{
@@ -458,36 +538,125 @@ func TestAFilingCutShortGoesOn(t *testing.T) {
 	if len(problems) > 0 || len(plan) != 2 {
 		t.Fatalf("%+v %q", plan, problems)
 	}
-	// Title 1 moved, title 2's copy half made when the stop came.
-	if err := move(plan[0].From, plan[0].To); err != nil {
-		t.Fatal(err)
+	s.set(false, map[int]string{2: "permission denied"})
+	err := File(context.Background(), res, plan, s.srv.handoff(), s.srv.Now(), func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "filing title 2 as TV Shows/") || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("error %v", err)
 	}
-	half := tmpName(plan[1].To)
-	os.MkdirAll(filepath.Dir(half), 0o755)
-	os.WriteFile(half, []byte("hal"), 0o644)
-	progress{Done: plan[:1], Tmp: half}.save(s.dir)
+	if _, err := os.Stat(plan[0].To); err != nil {
+		t.Errorf("title 1 isn't filed: %v", err)
+	}
+	if LoadFiled(s.dir) != nil {
+		t.Error("recorded as filed")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "titles")); err != nil {
+		t.Error("the rips are gone")
+	}
+	if p := loadProgress(s.dir); len(p.Done) != 1 || p.Done[0].Index != 1 {
+		t.Errorf("progress %+v", p)
+	}
 
-	var logged []string
-	Recover(s.work, func(f string, a ...any) { logged = append(logged, f) })
-	if _, err := os.Stat(half); err == nil || len(logged) != 1 {
-		t.Errorf("the half copy is left; logged %q", logged)
+	s.set(false, nil)
+	_, problems = Plan(res, c, s.lib)
+	if len(problems) != 1 || !strings.Contains(problems[0], "title 1: TV Shows already has") {
+		t.Fatalf("after the stop the plan says %q", problems)
 	}
-	again, problems := Plan(res, c, s.lib)
-	if len(problems) > 0 || len(again) != 2 {
-		t.Fatalf("after the stop: %+v %q", again, problems)
-	}
-	if err := File(res, again, s.srv.Now(), func(string, ...any) {}); err != nil {
+	if err := File(context.Background(), res, plan, s.srv.handoff(), s.srv.Now(), func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	f := LoadFiled(s.dir)
 	if f == nil || len(f.Files) != 2 {
 		t.Errorf("record %+v", f)
 	}
-	if _, err := os.Stat(again[1].To); err != nil {
+	if _, err := os.Stat(plan[1].To); err != nil {
 		t.Error(err)
 	}
-	if _, err := os.Stat(progressPath(s.dir)); err == nil {
-		t.Error("filing.json is left")
+	for _, gone := range []string{progressPath(s.dir), filepath.Join(s.dir, "titles"), filepath.Join(s.filer, jobName+".plan"), filepath.Join(s.filer, jobName+".done")} {
+		if _, err := os.Stat(gone); err == nil {
+			t.Errorf("%s is left", gone)
+		}
+	}
+}
+
+// No answer from the filer: the filing waits its time, then says so,
+// changing nothing; the plan stays with the filer, and when it has run,
+// filing again takes its answer rather than handing it the files twice.
+func TestTheFilerNotAnswering(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	res := mustLoad(t, s.dir)
+	c := &Choices{Kind: tmdb.Movie, Title: "Un Film", Year: 2001, Titles: map[int]TitleChoice{0: {Use: UseMovie}}}
+	c.Save(s.dir)
+	plan, _ := Plan(res, c, s.lib)
+	s.set(true, nil)
+	h := s.srv.handoff()
+	h.Timeout, h.Poll = 100*time.Millisecond, 10*time.Millisecond
+	err := File(context.Background(), res, plan, h, s.srv.Now(), func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "the filer hasn't answered in 100ms") || !strings.Contains(err.Error(), "file.path file.service") {
+		t.Fatalf("error %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.filer, jobName+".plan")); err != nil {
+		t.Error("the plan was taken back")
+	}
+	if LoadFiled(s.dir) != nil {
+		t.Error("recorded as filed")
+	}
+
+	// The filer runs later, the page not waiting: its answer is taken.
+	s.fileOnce()
+	var logged []string
+	if err := File(context.Background(), res, plan, h, s.srv.Now(), func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
+		t.Fatal(err)
+	}
+	if f := LoadFiled(s.dir); f == nil || len(f.Files) != 1 {
+		t.Errorf("record %+v", f)
+	}
+	for _, l := range logged {
+		if strings.HasPrefix(l, "==> filing title") {
+			t.Errorf("handed the filer the file again: %q", logged)
+		}
+	}
+}
+
+// A plan still with the filer when filing starts again (the page stopped
+// and started meanwhile): the filing waits for its answer, writing none.
+func TestAPlanStillWithTheFiler(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	res := mustLoad(t, s.dir)
+	c := &Choices{Kind: tmdb.Movie, Title: "Un Film", Year: 2001, Titles: map[int]TitleChoice{0: {Use: UseMovie}}}
+	c.Save(s.dir)
+	plan, _ := Plan(res, c, s.lib)
+	s.set(true, nil)
+	h := s.srv.handoff()
+	b, _ := h.planLines(jobName, plan)
+	os.WriteFile(filepath.Join(s.filer, jobName+".plan"), b, 0o644)
+	go func() { time.Sleep(50 * time.Millisecond); s.set(false, nil) }()
+	var logged []string
+	if err := File(context.Background(), res, plan, h, s.srv.Now(), func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(logged, "|"), "an earlier plan is still with the filer") {
+		t.Errorf("logged %q", logged)
+	}
+	if f := LoadFiled(s.dir); f == nil || len(f.Files) != 1 {
+		t.Errorf("record %+v", f)
+	}
+}
+
+// A stop while the filer works ends the wait at once; the filing is the
+// filer's, and goes on without the page.
+func TestAStopEndsTheWait(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	res := mustLoad(t, s.dir)
+	c := &Choices{Kind: tmdb.Movie, Title: "Un Film", Year: 2001, Titles: map[int]TitleChoice{0: {Use: UseMovie}}}
+	c.Save(s.dir)
+	plan, _ := Plan(res, c, s.lib)
+	s.set(true, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+	start := time.Now()
+	err := File(ctx, res, plan, s.srv.handoff(), s.srv.Now(), func(string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "stopped while the filer works") || time.Since(start) > 2*time.Second {
+		t.Errorf("error %v after %s", err, time.Since(start))
 	}
 }
 

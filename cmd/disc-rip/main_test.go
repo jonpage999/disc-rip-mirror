@@ -64,7 +64,7 @@ func TestUsage(t *testing.T) {
 func TestPageNeedsAPassword(t *testing.T) {
 	t.Setenv("PAGE_PASSWORD", "")
 	var out, errOut bytes.Buffer
-	args := []string{"page", "--work", "/w", "--movies", "/m", "--tv", "/t"}
+	args := []string{"page", "--work", "/w", "--movies", "/m", "--tv", "/t", "--filer", "/f"}
 	if rc := cli(context.Background(), args, &run.Fake{}, &out, &errOut, nil); rc != 2 || !strings.Contains(errOut.String(), "no PAGE_PASSWORD") {
 		t.Errorf("rc %d: %s", rc, errOut.String())
 	}
@@ -79,7 +79,7 @@ func TestPageServes(t *testing.T) {
 		return nil
 	}
 	var out, errOut bytes.Buffer
-	args := []string{"page", "--work", "/w", "--movies", "/m", "--tv", "/t", "--listen", "0.0.0.0:8080"}
+	args := []string{"page", "--work", "/w", "--movies", "/m", "--tv", "/t", "--filer", "/f", "--listen", "0.0.0.0:8080"}
 	if rc := cli(context.Background(), args, &run.Fake{}, &out, &errOut, nil); rc != 0 || got != "0.0.0.0:8080" {
 		t.Errorf("rc %d, served on %q: %s", rc, got, errOut.String())
 	}
@@ -88,6 +88,9 @@ func TestPageServes(t *testing.T) {
 	}
 	if rc := cli(context.Background(), []string{"page", "--work", "/w"}, &run.Fake{}, &out, &errOut, nil); rc != 2 {
 		t.Errorf("no libraries: rc %d", rc)
+	}
+	if rc := cli(context.Background(), []string{"page", "--work", "/w", "--movies", "/m", "--tv", "/t"}, &run.Fake{}, &out, &errOut, nil); rc != 2 {
+		t.Errorf("no filer folder: rc %d", rc)
 	}
 }
 

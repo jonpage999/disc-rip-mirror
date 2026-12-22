@@ -2,7 +2,7 @@
 //
 //	disc-rip info <source>          the titles and the track plan for each
 //	disc-rip run --device D --work W  back up, eject, rip and filter one disc
-//	disc-rip page --work W --movies M --tv T  the page that chooses and files
+//	disc-rip page --work W --movies M --tv T --filer F  the page that chooses and files
 //	disc-rip tidy --movies M --tv T  the renames the naming rule wants, changing nothing
 //
 // A source is MakeMKV's: dev:/dev/sr1, file:<backup folder>, iso:<file>.
@@ -63,7 +63,7 @@ func statfs(path string) (uint64, error) {
 const usage = `usage:
   disc-rip info [--json] [--original-language fr] <source>
   disc-rip run --device <dev> --work <dir> [--min-length 2m] [--reserve-gib 50] [--original-language fr]
-  disc-rip page --work <dir> --movies <dir> --tv <dir> [--listen 127.0.0.1:8080]
+  disc-rip page --work <dir> --movies <dir> --tv <dir> --filer <dir> [--listen 127.0.0.1:8080]
       (PAGE_PASSWORD from the environment, required; TMDB_TOKEN, TMDB's API read access token, for its search)
   disc-rip tidy [--movies <dir>] [--tv <dir>]
 `
@@ -176,8 +176,9 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		work := fs.String("work", "", "the work area")
 		movies := fs.String("movies", "", "the Movies library")
 		tv := fs.String("tv", "", "the TV Shows library")
+		filer := fs.String("filer", "", "the folder the host's filer watches for plans")
 		listen := fs.String("listen", "127.0.0.1:8080", "the address the page listens on")
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *work == "" || *movies == "" || *tv == "" {
+		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *work == "" || *movies == "" || *tv == "" || *filer == "" {
 			fmt.Fprint(errOut, usage)
 			return 2
 		}
@@ -186,7 +187,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			fmt.Fprintln(errOut, "error: no PAGE_PASSWORD - the page files into the libraries, so it never runs without one")
 			return 2
 		}
-		s := &page.Server{Work: *work, Lib: page.Libraries{Movies: *movies, TV: *tv}, Runner: r,
+		s := &page.Server{Work: *work, Lib: page.Libraries{Movies: *movies, TV: *tv}, Filer: *filer, Runner: r,
 			Password: pw, Rip: job.Config{Log: errOut, Now: time.Now}, Now: time.Now, Log: errOut}
 		if tok := os.Getenv("TMDB_TOKEN"); tok != "" {
 			s.TMDB = tmdb.New(tok)

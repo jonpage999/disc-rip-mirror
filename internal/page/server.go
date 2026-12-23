@@ -20,7 +20,6 @@ import (
 	"disc-rip/internal/job"
 	"disc-rip/internal/run"
 	"disc-rip/internal/tmdb"
-	"disc-rip/internal/tracks"
 )
 
 //go:embed templates/*.html static/*
@@ -55,7 +54,6 @@ type Server struct {
 	Password  string
 	// LoginDelay is how long a wrong password waits; a second when unset.
 	LoginDelay time.Duration
-	Rip        job.Config // for a title ripped again: its Log
 	Now        func() time.Time
 	Log        io.Writer
 	// DiscDB is the folder of TheDiscDB's copy (discdb.Refresh's): ""
@@ -93,7 +91,6 @@ func (s *Server) logf(f string, a ...any) {
 
 // Handler is the page's routes, behind its password.
 func (s *Server) Handler() http.Handler {
-	Recover(s.Work, s.logf)
 	s.prev.r = s.Runner
 	s.state = map[string]*jobState{}
 	m := http.NewServeMux()
@@ -108,8 +105,6 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /job/{name}/thediscdb", s.useMatch)
 	m.HandleFunc("GET /job/{name}/review", s.review)
 	m.HandleFunc("POST /job/{name}/file", s.file)
-	m.HandleFunc("POST /job/{name}/rerip/{index}", s.rerip)
-	m.HandleFunc("POST /job/{name}/tracks/{index}", s.chooseTracks)
 	m.HandleFunc("GET /job/{name}/frame/{index}/{n}", s.frame)
 	m.HandleFunc("GET /job/{name}/clip/{index}", s.clip)
 	return s.guard(m)
@@ -267,9 +262,6 @@ type titleRow struct {
 	Chapters int
 	Choice   TitleChoice
 	Flags    []string
-	Rerip    bool
-	Streams  []streamRow
-	Chosen   bool // the plan is the operator's own
 	// Pairs is TheDiscDB's record of the title in each match, by the
 	// match's place in the list; nil where it has none.
 	Pairs []*discdb.Title
@@ -299,8 +291,8 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 	if v.Filed == nil {
 		v.DiscDB = s.discLookup(res)
 	}
-	for i, t := range res.Titles {
-		row := titleRow{Title: t, Choice: c.Titles[t.Index], Flags: flags[t.Index], Rerip: NeedsRerip(res, i, c.OriginalLang)}
+	for _, t := range res.Titles {
+		row := titleRow{Title: t, Choice: c.Titles[t.Index], Flags: flags[t.Index]}
 		if v.DiscDB != nil {
 			for _, m := range v.DiscDB.Matches {
 				var p *discdb.Title
@@ -312,8 +304,6 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 		}
 		if d := discTitle(res, t.Index); d != nil {
 			row.Source, row.Segments, row.Bytes, row.Chapters = d.SourceFile, strings.Join(d.Segments, ","), d.Bytes, d.Chapters
-			row.Streams = streamRows(d, t.Plan)
-			row.Chosen = t.Plan != nil && len(t.Plan.Keep) > 0 && t.Plan.Keep[0].Why == yourChoice
 			if row.Source == "" {
 				row.Source = "title " + d.Original
 			}
@@ -513,15 +503,6 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 	v := reviewView{Name: name, Res: res, Choices: c, State: s.stateOf(name), Filed: LoadFiled(res.Dir)}
 	if v.Filed == nil {
 		v.Files, v.Problems = Plan(res, c, s.Lib)
-		for i := range res.Titles {
-			if NeedsRerip(res, i, c.OriginalLang) {
-				if ch := c.Titles[res.Titles[i].Index]; ch.Use == UseMovie || ch.Use == UseEpisode {
-					v.Problems = append(v.Problems, fmt.Sprintf(
-						"title %d: its default audio is the first track, not the film's original language (%s) - rip it again on the disc's page first",
-						res.Titles[i].Index, c.OriginalLang))
-				}
-			}
-		}
 	}
 	s.render(w, "review.html", v)
 }
@@ -553,45 +534,6 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 		return fmt.Sprintf("filed %d file(s)", len(plan)), nil
 	})
 	s.back(w, r, res, "/review")
-}
-
-// rerip rips one title again from the backup with the film's original
-// language as the default audio's fallback.
-func (s *Server) rerip(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.load(w, r)
-	if !ok {
-		return
-	}
-	index, err := strconv.Atoi(r.PathValue("index"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	c, err := LoadChoices(res.Dir)
-	if err != nil {
-		s.fail(w, http.StatusInternalServerError, "%v", err)
-		return
-	}
-	backup := filepath.Join(res.Dir, "backup")
-	hints := job.Hints(backup, res.Disc, c.OriginalLang, s.logf)
-	h, ok := hints[index]
-	if !ok {
-		h = tracks.Hint{DiscRank: -1, OriginalLang: c.OriginalLang}
-	}
-	cfg := s.Rip
-	cfg.OriginalLang = c.OriginalLang
-	s.start(filepath.Base(res.Dir), fmt.Sprintf("ripping title %d again", index), func(ctx context.Context) (string, error) {
-		t := discTitle(res, index)
-		if t == nil {
-			return "", fmt.Errorf("the job has no title %d", index)
-		}
-		if err := job.Rerip(ctx, s.Runner, cfg, res, index, tracks.Choose(*t, h)); err != nil {
-			return "", err
-		}
-		os.RemoveAll(filepath.Join(res.Dir, "previews"))
-		return fmt.Sprintf("title %d ripped again", index), nil
-	})
-	s.back(w, r, res, "")
 }
 
 func (s *Server) rippedFile(w http.ResponseWriter, r *http.Request) (*job.Result, job.Title, bool) {
@@ -642,51 +584,4 @@ func (s *Server) clip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, out)
-}
-
-// chooseTracks rips one title again from the backup with the streams the
-// operator ticked: keep-<title> (stream numbers), default-<title>,
-// forced-<title>.
-func (s *Server) chooseTracks(w http.ResponseWriter, r *http.Request) {
-	res, ok := s.load(w, r)
-	if !ok {
-		return
-	}
-	index, err := strconv.Atoi(r.PathValue("index"))
-	t := discTitle(res, index)
-	if err != nil || t == nil {
-		http.NotFound(w, r)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		s.fail(w, http.StatusBadRequest, "%v", err)
-		return
-	}
-	set := func(key string) map[int]bool {
-		m := map[int]bool{}
-		for _, v := range r.Form[fmt.Sprintf("%s-%d", key, index)] {
-			if n, err := strconv.Atoi(v); err == nil {
-				m[n] = true
-			}
-		}
-		return m
-	}
-	def, err := strconv.Atoi(r.Form.Get(fmt.Sprintf("default-%d", index)))
-	if err != nil {
-		def = -1
-	}
-	plan, err := ChosenPlan(*t, set("keep"), def, set("forced"))
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "title %d: %v", index, err)
-		return
-	}
-	cfg := s.Rip
-	s.start(filepath.Base(res.Dir), fmt.Sprintf("ripping title %d again with your tracks", index), func(ctx context.Context) (string, error) {
-		if err := job.Rerip(ctx, s.Runner, cfg, res, index, plan); err != nil {
-			return "", err
-		}
-		os.RemoveAll(filepath.Join(res.Dir, "previews"))
-		return fmt.Sprintf("title %d ripped again with your tracks", index), nil
-	})
-	s.back(w, r, res, "")
 }

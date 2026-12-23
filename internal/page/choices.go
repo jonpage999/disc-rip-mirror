@@ -1,10 +1,10 @@
-// Package page is the web page where a ripped disc is chosen and filed:
-// one row per title with its streams and track plan, frames and a short
-// clip to tell titles apart, the film or series found on TMDB, each title
-// marked as the film, an episode or skipped, and - once the operator has
-// read the list of files it will write - the files moved into the
-// libraries and the job's backup removed (server-rebuild's
-// docs/proposals/video-rip.md, "The page, not the terminal").
+// Package page is the web page where ripped discs are organised: one row
+// per title with its track plan, frames and a short clip to tell titles
+// apart, the film or series found on TMDB, each title marked as the film,
+// an episode or skipped, and - once the operator has read the list of
+// files it will write - the files moved into the outbox under the names
+// they will have in the libraries (server-rebuild's
+// docs/proposals/video-three-services.md).
 package page
 
 import (
@@ -220,9 +220,9 @@ func Flags(res *job.Result, c *Choices) map[int][]string {
 		}
 	}
 	for i, t := range res.Titles {
-		if NeedsRerip(res, i, c.OriginalLang) {
+		if FirstTrackGuessed(res, i, c.OriginalLang) {
 			out[t.Index] = append(out[t.Index], fmt.Sprintf(
-				"the disc sets no default audio, so the first track is the default; the film's original language (%s) has another track - rip it again from the backup to make that the default", c.OriginalLang))
+				"the disc sets no default audio, so the first track is the default; the film's original language (%s) has another track", c.OriginalLang))
 		}
 	}
 	return out
@@ -237,7 +237,8 @@ type Filing struct {
 	Name  string `json:"name"` // the path beneath it
 }
 
-// Libraries are where filed titles go.
+// Libraries are where filed titles go: the outbox's folder for each
+// library, holding what video-ingest will move there.
 type Libraries struct {
 	Movies string
 	TV     string
@@ -245,7 +246,7 @@ type Libraries struct {
 
 // Plan is every file the choices will write, and what stops them being
 // written: a title with no name, two titles to one name, a file the
-// library already has, a film job with more than one title as the film.
+// outbox already has, a film job with more than one title as the film.
 func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 	var out []Filing
 	var problems []string
@@ -297,7 +298,7 @@ func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 		seen[rel] = t.Index
 		to := filepath.Join(root, filepath.FromSlash(rel))
 		if _, err := os.Lstat(to); err == nil {
-			problems = append(problems, fmt.Sprintf("title %d: %s already has %s - it is never overwritten", t.Index, tree, rel))
+			problems = append(problems, fmt.Sprintf("title %d: the outbox already has %s/%s - it is never overwritten", t.Index, tree, rel))
 			continue
 		}
 		out = append(out, Filing{Index: t.Index, From: t.File, To: to, Tree: tree, Name: rel})

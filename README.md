@@ -1,7 +1,9 @@
 # disc-rip
 
-DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-rebuild's
-`docs/proposals/video-rip.md`.
+DVDs and Blu-rays ripped, organised and named for the Movies and TV Shows libraries. The
+designs are server-rebuild's `docs/proposals/video-rip.md` and
+`docs/proposals/video-three-services.md`: `run` is video-rip's, `page` and `thediscdb`
+are video-import's; moving files into the libraries is video-ingest's, with no code here.
 
 ## What it does today
 
@@ -32,8 +34,9 @@ DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-r
 
 ## The page
 
-`disc-rip page --work W --movies M --tv T` is where a ripped disc is chosen and filed
-(`internal/page`). Behind its own login form - never HTTP basic auth (operator,
+`disc-rip page --work W --outbox O --filer F` is where a ripped disc is organised and
+filed into the outbox (`internal/page`), under `O/Movies` and `O/TV Shows` by the names it
+will have in the libraries. It never sees the libraries. Behind its own login form - never HTTP basic auth (operator,
 2026-12-23 (Wed)): the password (`PAGE_PASSWORD`; it never runs without one) gives a
 session cookie (HttpOnly, Secure, SameSite=Strict) good for 30 days, signed with a key
 derived from the password, so it outlives the page's idle stop and a new password ends
@@ -52,34 +55,27 @@ page ends it. A form posted from another site is refused, the login's included.
   a fifth of the commonest length, numbered on from the operator's last.
 - Flagged, as WARNING lines: a title the same length as another with its segments in
   another order (a decoy, or another cut); a title whose default audio is only its first
-  track (the disc set none) where the film's original language now picks another - with
-  a button that rips it again from the backup.
+  track (the disc set none) where the film's original language would pick another.
 - **Episode order by dragging** (`static/order.js`, a series disc): a title dropped on
   another moves there, and the episodes are numbered again in the page's order from the
   lowest, within each season; a renumbered episode's name is cleared, so saving fills
   TMDB's in again. The numbers can always be typed instead.
-- **Other tracks** (the operator, 2026-12-22: a way to pick other tracks than the
-  rule's): each title lists every stream on the disc, ticked as its plan has it; tick
-  others, pick the default audio and the forced subtitles, and the title is ripped again
-  from the backup with them. The default must be a kept audio track (never an HD track's
-  split core), and a plan needs a video and an audio track.
-- **A stop part-way** (a deploy or a reboot gives the page 60 seconds): the next start
-  puts back the first file of a title being ripped again. A filing needs nothing: the
-  host's filer runs outside the page, and the next filing takes its answer.
+- A rip still being written has no summary yet: it isn't listed, and nothing of it is
+  touched.
 - The review lists every file filing will write, with its final name, and what stops it
-  (nothing identified, a name the library has - never overwritten - two titles to one
-  name, two titles as the film, a title still owed its second rip). Filing hands the
+  (nothing identified, a name the outbox has - never overwritten - two titles to one
+  name, two titles as the film). Filing hands the
   files to **the host's filer** (operator, 2026-12-22 (Tue): music-ingest's way): the
-  page's work area and libraries are separate mounts, so a move there would be a copy -
+  page's work area and outbox are separate mounts, so a move there would be a copy -
   minutes for a Blu-ray film. `page --filer F` names a folder the filer watches; the
   page writes `<job>.plan` there, one file a line (`<title> TAB <path in the work area>
-  TAB movies|tv TAB <path in that library>`, nothing outside the job's own folder), and
+  TAB movies|tv TAB <path beneath that folder>`, nothing outside the job's own folder), and
   waits up to 2 minutes for `<job>.done` (`ok TAB <title>`, or `fail TAB <title> TAB
   <why>` at the first it can't move). The filer - the service's own account, on the
-  host, where the three are one filesystem - renames each file, never over one there.
+  host, where the two are one filesystem - renames each file, never over one there.
   What moved is kept in `filing.json`, so filing again goes on from the next file; an
   answer the page didn't wait for is taken by the next filing. Once every file is in,
-  filing records them in `filed.json` and removes the backup, rips and previews.
+  filing records them in `filed.json` and removes what is left of the disc.
 
 ## TheDiscDB
 
@@ -120,9 +116,8 @@ own (the operator, 2026-12-22).
 
 ## The image
 
-`Containerfile` builds video-rip's image: MakeMKV 2.1 (makemkv-oss 2.1.1 from source,
-makemkv-bin 2.1.0's `makemkvcon`, each tarball checked by SHA-256), mkvmerge, eject and
-disc-rip, on Debian trixie (MakeMKV's binary needs glibc). Built 2026-12-22 (Tue):
-306 MB, `makemkvcon` 2.1.0 and `mkvmerge` v92.0 run in it. Building it accepts MakeMKV's
-EULA; the operator holds a purchased licence, and the key comes from the service's
-secrets at run time.
+`Containerfile` builds two, on Debian trixie. The default is video-rip's: MakeMKV 2.1
+(makemkv-oss 2.1.1 from source, makemkv-bin 2.1.0's `makemkvcon`, each tarball checked by
+SHA-256), mkvmerge and disc-rip. `--target page` is video-import's: ffmpeg, git and
+disc-rip, no MakeMKV. Building the first accepts MakeMKV's EULA; the operator holds a
+purchased licence, and the key comes from the service's secrets at run time.

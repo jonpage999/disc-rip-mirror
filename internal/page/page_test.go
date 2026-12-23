@@ -311,7 +311,7 @@ func TestPlanProblems(t *testing.T) {
 	os.MkdirAll(filepath.Dir(existing), 0o755)
 	os.WriteFile(existing, nil, 0o644)
 	files, p := Plan(res, c, s.lib)
-	want := []string{"titles 1 and 2 would both be", `title 3: it is marked "movie" on a series disc`, "title 4: TV Shows already has"}
+	want := []string{"titles 1 and 2 would both be", `title 3: it is marked "movie" on a series disc`, "title 4: the outbox already has TV Shows/"}
 	if len(p) != len(want) || len(files) != 1 || files[0].Index != 1 {
 		t.Fatalf("files %+v problems %q", files, p)
 	}
@@ -421,7 +421,7 @@ func mustLoad(t *testing.T, dir string) *job.Result {
 // A decoy is flagged; a film whose default audio was only the first
 // track, once its original language is known to be another track's, is
 // flagged and offered a second rip, and the review refuses to file it.
-func TestFlagsAndRerip(t *testing.T) {
+func TestFlags(t *testing.T) {
 	s := newScene(t, aSeries)
 	res := mustLoad(t, s.dir)
 	res.Disc.Titles[2].Duration = res.Disc.Titles[1].Duration
@@ -433,33 +433,21 @@ func TestFlagsAndRerip(t *testing.T) {
 
 	f := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
 	fres := mustLoad(t, f.dir)
-	if NeedsRerip(fres, 0, "") || NeedsRerip(fres, 0, "fr") || NeedsRerip(fres, 1, "en") {
-		t.Error("a second rip offered where it changes nothing")
+	if FirstTrackGuessed(fres, 0, "") || FirstTrackGuessed(fres, 0, "fr") || FirstTrackGuessed(fres, 1, "en") {
+		t.Error("said where the original language changes nothing")
 	}
-	if !NeedsRerip(fres, 0, "en") {
-		t.Fatal("no second rip offered for an English film whose first track is French")
+	if !FirstTrackGuessed(fres, 0, "en") {
+		t.Fatal("not said of an English film whose first track is French")
 	}
 	f.post("/job/"+jobName+"/identify", url.Values{"kind": {"movie"}, "title": {"F"}, "year": {"2001"}, "original_language": {"en"}})
 	body := f.page("/job/" + jobName)
-	if !strings.Contains(body, "the film&#39;s original language (en) has another track") || !strings.Contains(body, "Rip title 0 again") {
+	if !strings.Contains(body, "the film&#39;s original language (en) has another track") || strings.Contains(body, "again with") {
 		t.Errorf("job page:\n%s", body)
 	}
+	// Said, never a bar to filing: nothing here can rip it again.
 	f.post("/job/"+jobName+"/choose", url.Values{"use-0": {"movie"}})
-	if body := f.page("/job/" + jobName + "/review"); !strings.Contains(body, "rip it again on the disc&#39;s page first") || strings.Contains(body, "File them") {
+	if body := f.page("/job/" + jobName + "/review"); !strings.Contains(body, "File them") {
 		t.Errorf("review:\n%s", body)
-	}
-	// The second rip runs MakeMKV on the backup; the fake refuses it,
-	// which the page says, the first file kept.
-	f.post("/job/"+jobName+"/rerip/0", url.Values{})
-	f.srv.Wait()
-	if st := f.srv.stateOf(jobName); !strings.Contains(st.Err, "ripping title 0 again") {
-		t.Errorf("state %+v", st)
-	}
-	if !strings.Contains(strings.Join(f.fake.Calls, "\n"), "makemkvcon -r --cache=16 --minlength=0 mkv file:"+filepath.Join(f.dir, "backup")+" 0 ") {
-		t.Errorf("calls %q", f.fake.Calls)
-	}
-	if body := f.page("/job/" + jobName); !strings.Contains(body, "FAIL:</b> ripping title 0 again") {
-		t.Errorf("job page after:\n%s", body)
 	}
 }
 
@@ -547,7 +535,7 @@ func TestAFilingStoppedGoesOn(t *testing.T) {
 
 	s.set(false, nil)
 	// The moved title is carried on from the progress, not refused as
-	// one the library already has.
+	// one the outbox already has.
 	again, problems := Plan(res, c, s.lib)
 	if len(problems) > 0 || len(again) != 2 {
 		t.Fatalf("after the stop: %+v %q", again, problems)
@@ -651,82 +639,18 @@ func TestAStopEndsTheWait(t *testing.T) {
 	}
 }
 
-// A second rip cut short: the first file is put back.
-func TestRecoverPutsBackTheFirstRip(t *testing.T) {
+// A rip still being written, with no summary yet, is not listed and is
+// left alone when the page starts.
+func TestARipUnderWayLeftAlone(t *testing.T) {
 	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
-	first := filepath.Join(s.dir, "titles", "title00.mkv")
-	os.Rename(first, first+".old")
-	os.WriteFile(first, []byte("half"), 0o644)
-	os.MkdirAll(filepath.Join(s.dir, "raw"), 0o755)
-	Recover(s.work, func(string, ...any) {})
-	if b, _ := os.ReadFile(first); !strings.HasPrefix(string(b), "film ") {
-		t.Errorf("first file %q", b)
+	raw := filepath.Join(s.work, "20261223-160000-RIPPING", "raw", "C1_t00.mkv")
+	os.MkdirAll(filepath.Dir(raw), 0o755)
+	os.WriteFile(raw, []byte("half"), 0o644)
+	s.h = s.srv.Handler()
+	if body := s.page("/"); strings.Contains(body, "RIPPING") {
+		t.Errorf("index:\n%s", body)
 	}
-	if _, err := os.Stat(filepath.Join(s.dir, "raw")); err == nil {
-		t.Error("raw is left")
-	}
-}
-
-// The operator's own tracks: what may be chosen, and the page ripping the
-// title again with them.
-func TestChosenTracks(t *testing.T) {
-	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
-	title := mustLoad(t, s.dir).Disc.Titles[0]
-	var video, audio, core, sub = -1, -1, -1, -1
-	for _, st := range title.Streams {
-		switch {
-		case st.Kind == makemkv.Video && video < 0:
-			video = st.Index
-		case st.Kind == makemkv.Audio && st.Has(makemkv.FlagCoreAudio) && core < 0:
-			core = st.Index
-		case st.Kind == makemkv.Audio && !st.Has(makemkv.FlagCoreAudio) && audio < 0:
-			audio = st.Index
-		case st.Kind == makemkv.Subtitles && sub < 0:
-			sub = st.Index
-		}
-	}
-	keep := map[int]bool{video: true, audio: true, sub: true}
-	p, err := ChosenPlan(title, keep, audio, map[int]bool{sub: true})
-	if err != nil || len(p.Keep) != 3 || !p.Keep[1].Default || !p.Keep[2].Forced || p.Keep[0].Why != yourChoice {
-		t.Errorf("plan %+v %v", p, err)
-	}
-	for name, c := range map[string]struct {
-		keep   map[int]bool
-		def    int
-		forced map[int]bool
-		want   string
-	}{
-		"no default":       {keep, -1, nil, "no default audio"},
-		"default not kept": {map[int]bool{video: true, sub: true}, audio, nil, "isn't kept"},
-		"forced not kept":  {keep, audio, map[int]bool{999: true}, ""},
-		"forced audio":     {keep, audio, map[int]bool{audio: true}, "only subtitles are forced"},
-		"no video":         {map[int]bool{audio: true}, audio, nil, "no video"},
-	} {
-		_, err := ChosenPlan(title, c.keep, c.def, c.forced)
-		if c.want == "" {
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	if core >= 0 {
-		k := map[int]bool{video: true, audio: true, core: true}
-		if _, err := ChosenPlan(title, k, core, nil); err == nil || !strings.Contains(err.Error(), "core") {
-			t.Errorf("a core as default: %v", err)
-		}
-	}
-	body := s.page("/job/" + jobName)
-	if !strings.Contains(body, "Choose other tracks") || !strings.Contains(body, `name="keep-0"`) {
-		t.Errorf("job page:\n%s", body)
-	}
-	form := url.Values{"keep-0": {fmt.Sprint(video), fmt.Sprint(audio)}, "default-0": {fmt.Sprint(audio)}}
-	s.post("/job/"+jobName+"/tracks/0", form)
-	s.srv.Wait()
-	if st := s.srv.stateOf(jobName); !strings.Contains(st.Err, "ripping title 0 again") {
-		t.Errorf("state %+v", st)
-	}
-	if w := s.do("POST", "/job/"+jobName+"/tracks/0", url.Values{"keep-0": {fmt.Sprint(audio)}}); w.Code != http.StatusBadRequest {
-		t.Errorf("a plan with no video: %d", w.Code)
+	if _, err := os.Stat(raw); err != nil {
+		t.Errorf("the rip's own file: %v", err)
 	}
 }

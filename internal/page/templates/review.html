@@ -2,11 +2,11 @@
 <h1>{{.Res.Disc.Volume}}: the files <small><a href="/job/{{.Name}}">back to the disc</a></small></h1>
 {{template "state" .State}}
 {{if .Filed}}
-<p class="status ok"><b>ok:</b> filed {{.Filed.At.Format "2006-01-02T15:04:05Z"}}; the backup and rips are removed.</p>
+<p class="status ok"><b>ok:</b> filed {{.Filed.At.Format "2006-01-02T15:04:05Z"}} into the outbox; what was left of the disc is removed.</p>
 <ul>{{range .Filed.Files}}<li>title {{.Index}}: {{.Tree}}/{{.Name}}</li>{{end}}</ul>
 {{else}}
 {{range .Problems}}<p class="status fail"><b>FAIL:</b> {{.}}</p>{{end}}
-{{if .Files}}<p>Filing writes these files, then removes the disc's backup and its rips:</p>
+{{if .Files}}<p>Filing moves these files into the outbox, then removes what is left of the disc. The ingest action moves them on into the libraries:</p>
 <table><thead><tr><th>Title</th><th>Library</th><th>File</th></tr></thead><tbody>
 {{range .Files}}<tr><td>{{.Index}}</td><td>{{.Tree}}</td><td>{{.Name}}</td></tr>{{end}}</tbody></table>{{end}}
 {{if and .Files (not .Problems) (not .State.Busy)}}

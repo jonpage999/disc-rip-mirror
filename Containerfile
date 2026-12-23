@@ -52,7 +52,7 @@ RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
       ffmpeg git mkvtoolnix ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=go /out/disc-rip /usr/local/bin/disc-rip
-RUN command -v ffmpeg git mkvmerge disc-rip
+RUN for t in ffmpeg git mkvmerge disc-rip; do command -v "$t" || exit 1; done
 ENTRYPOINT ["/usr/local/bin/disc-rip"]
 
 FROM docker.io/library/debian:trixie-20261218-slim AS rip
@@ -64,5 +64,6 @@ RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/
 COPY --from=go /out/disc-rip /usr/local/bin/disc-rip
-RUN ldconfig && makemkvcon -r info disc:9999 >/dev/null 2>&1; command -v makemkvcon mkvmerge 7z disc-rip
+RUN ldconfig && makemkvcon -r info disc:9999 >/dev/null 2>&1; \
+    for t in makemkvcon mkvmerge 7z disc-rip; do command -v "$t" || exit 1; done
 ENTRYPOINT ["/usr/local/bin/disc-rip"]

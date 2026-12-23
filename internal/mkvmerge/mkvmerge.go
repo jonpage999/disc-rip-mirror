@@ -127,8 +127,7 @@ func flag(b bool) string {
 func list(ids []string) string { return strings.Join(ids, ",") }
 
 // Check holds the written file to the plan: the kept tracks in order,
-// the default and forced flags, and a length within two seconds of the
-// title's.
+// the default and forced flags, and its length (CheckLength).
 func Check(p tracks.Plan, want time.Duration, f File) error {
 	if len(f.Tracks) != len(p.Keep) {
 		return fmt.Errorf("written with %d tracks, %d planned", len(f.Tracks), len(p.Keep))
@@ -145,7 +144,14 @@ func Check(p tracks.Plan, want time.Duration, f File) error {
 			return fmt.Errorf("track %d forced=%v, planned %v", i, tr.Properties.Forced, c.Forced)
 		}
 	}
-	if d := f.Duration() - want; d > 2*time.Second || d < -2*time.Second {
+	return CheckLength(want, f)
+}
+
+// CheckLength holds a file's length to its title's, within a 400th of
+// it or two seconds, whichever is more: MakeMKV's own files of 42-minute
+// episodes run 2 to 3 seconds over what it lists (2026-12-23 (Wed)).
+func CheckLength(want time.Duration, f File) error {
+	if (f.Duration() - want).Abs() > max(2*time.Second, want/400) {
 		return fmt.Errorf("%s long, the title %s", f.Duration().Round(time.Second), want)
 	}
 	return nil

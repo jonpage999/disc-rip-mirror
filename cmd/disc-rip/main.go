@@ -31,6 +31,7 @@ import (
 	"disc-rip/internal/tidy"
 	"disc-rip/internal/tmdb"
 	"disc-rip/internal/tracks"
+	"disc-rip/internal/tray"
 )
 
 func main() {
@@ -136,7 +137,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			return 2
 		}
 		res, err := job.Run(ctx, r, job.Config{
-			Device: *dev, Work: *work, Reserve: *reserve << 30, OriginalLang: *lang,
+			Device: *dev, Eject: func() error { return tray.Eject(*dev) }, Work: *work, Reserve: *reserve << 30, OriginalLang: *lang,
 			Free: free, Now: time.Now, Log: errOut,
 		})
 		if err != nil {

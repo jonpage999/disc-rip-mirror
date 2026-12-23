@@ -34,8 +34,9 @@ const everything = "--minlength=0"
 
 // Config is one job's settings.
 type Config struct {
-	Device string // the drive, /dev/sr1, for opening its tray
-	Work   string // the work area, VideoImport
+	Device string       // the drive, /dev/sr1
+	Eject  func() error // opens its tray
+	Work   string       // the work area, VideoImport
 	// Reserve is the free space the media disk keeps after the job's
 	// worst case: the backup or MakeMKV's own files, and every rip.
 	Reserve uint64
@@ -165,7 +166,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	if !exists(filepath.Join(backup, "BDMV")) {
 		return nil, fmt.Errorf("the backup in %s has no BDMV", backup)
 	}
-	eject(ctx, r, c)
+	eject(c)
 
 	// The backup's own titles, from here on: MakeMKV numbers them the same
 	// way, and it reads faster than the disc.
@@ -189,9 +190,9 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	return res, write(res)
 }
 
-func eject(ctx context.Context, r run.Runner, c Config) {
+func eject(c Config) {
 	c.logf("==> opening the tray")
-	if _, err := r.Run(ctx, "eject", c.Device); err != nil {
+	if err := c.Eject(); err != nil {
 		c.logf("WARNING: the tray didn't open: %v", err)
 	}
 }
@@ -216,7 +217,7 @@ func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, disc *mak
 		res.Titles = append(res.Titles, tr)
 	}
 	os.Remove(raw)
-	eject(ctx, r, c)
+	eject(c)
 	res.Ended = c.Now().UTC()
 	return write(res)
 }
@@ -230,8 +231,8 @@ func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Tit
 		return "", nil, "", fmt.Errorf("MakeMKV wrote no %q", t.OutputFile)
 	}
 	f, err := mkvmerge.Identify(ctx, r, in)
-	if err == nil && (f.Duration()-t.Duration).Abs() > max(2*time.Second, t.Duration/100) {
-		err = fmt.Errorf("the rip is %s long, the title %s", f.Duration().Round(time.Second), t.Duration)
+	if err == nil {
+		err = mkvmerge.CheckLength(t.Duration, f)
 	}
 	if err != nil {
 		os.Remove(in)

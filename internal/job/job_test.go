@@ -58,8 +58,6 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 			os.MkdirAll(filepath.Join(f[len(f)-1], "BDMV"), 0o755)
 		}
 		return nil, nil, true
-	case line == "eject /dev/sr1":
-		return nil, nil, true
 	case strings.HasPrefix(line, "makemkvcon -r --cache=16 --minlength=0 mkv file:"):
 		os.WriteFile(filepath.Join(f[len(f)-1], fmt.Sprintf("title_t%02s.mkv", f[len(f)-2])), []byte("raw"), 0o644)
 		return nil, nil, true
@@ -80,7 +78,7 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 
 func (s *scene) run() (*Result, error) {
 	return Run(context.Background(), s.fake, Config{
-		Device: "/dev/sr1", Work: s.work, Reserve: 50 * gib,
+		Device: "/dev/sr1", Eject: func() error { s.fake.Calls = append(s.fake.Calls, "eject /dev/sr1"); return nil }, Work: s.work, Reserve: 50 * gib,
 		Free: func(string) (uint64, error) { return s.free, nil },
 		Now:  func() time.Time { return time.Date(2026, 12, 22, 15, 30, 0, 0, time.UTC) },
 	})
@@ -234,7 +232,7 @@ func dvdScene(t *testing.T, wrote map[string]time.Duration, ripErr error) *scene
 // however short, none taken for a repeat; a title the track rule can't be
 // applied to kept as MakeMKV wrote it; the tray opened at the end.
 func TestADVDIsRippedFromTheDisc(t *testing.T) {
-	s := dvdScene(t, map[string]time.Duration{"C1_t00.mkv": 42*time.Minute + 27*time.Second, "C2_t01.mkv": 42*time.Minute + 29*time.Second, "D1_t02.mkv": 11 * time.Second}, nil)
+	s := dvdScene(t, map[string]time.Duration{"C1_t00.mkv": 42*time.Minute + 27*time.Second, "C2_t01.mkv": 42*time.Minute + 32*time.Second, "D1_t02.mkv": 11 * time.Second}, nil)
 	res, err := s.run()
 	if err != nil {
 		t.Fatal(err)
@@ -246,6 +244,9 @@ func TestADVDIsRippedFromTheDisc(t *testing.T) {
 		if !exists(tt.File) {
 			t.Errorf("title %d: no file %q", tt.Index, tt.File)
 		}
+	}
+	if n := res.Titles[1]; n.Plan == nil || n.Note != "" {
+		t.Errorf("three seconds over what MakeMKV listed, the track rule still applies: %+v", n)
 	}
 	if n := res.Titles[2]; n.Plan != nil || !strings.HasPrefix(n.Note, "every track kept: ") {
 		t.Errorf("the silent clip: %+v", n)
@@ -270,7 +271,7 @@ func TestADVDStoppedPartWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Ripped() != 1 || res.Failed() != 2 || !strings.Contains(res.Titles[1].Status, "the rip is 9m0s long") || res.Titles[1].File != "" || !strings.Contains(res.Titles[2].Status, "MakeMKV wrote no") {
+	if res.Ripped() != 1 || res.Failed() != 2 || !strings.Contains(res.Titles[1].Status, "9m0s long, the title") || res.Titles[1].File != "" || !strings.Contains(res.Titles[2].Status, "MakeMKV wrote no") {
 		t.Errorf("titles %+v", res.Titles)
 	}
 	if exists(filepath.Join(res.Dir, "titles", "title01.mkv")) {

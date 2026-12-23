@@ -108,8 +108,8 @@ func TestCheck(t *testing.T) {
 	if err := check(ti.Duration+time.Second, good); err != nil {
 		t.Errorf("good: %v", err)
 	}
-	if err := check(ti.Duration-5*time.Second, good); err == nil {
-		t.Error("5 s short passed")
+	if err := check(ti.Duration-30*time.Second, good); err == nil {
+		t.Error("30 s short passed")
 	}
 	noDefault := append([]string{}, good...)
 	noDefault[1] = "audio:fre"

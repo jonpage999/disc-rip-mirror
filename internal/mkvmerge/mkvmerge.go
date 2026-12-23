@@ -6,6 +6,7 @@ package mkvmerge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -97,30 +98,115 @@ func Args(p tracks.Plan, in, out string) []string {
 	return append(append([]string{"-o", out}, options(p)...), in)
 }
 
-// Input is one part of a joined file: its rip, and its plan.
+// Input is one part of a joined file, already cut to the tracks it keeps.
 type Input struct {
-	Path string
-	Plan tracks.Plan
+	Path   string
+	Tracks int
+	// Over is how far the file runs on past the end of its picture: a
+	// subtitle still showing, a longer audio track.
+	Over time.Duration
 }
 
 // JoinArgs is mkvmerge's command line writing the parts one after another
-// into out, each with its plan's tracks alone, a part's nth kept track
-// going on after the nth of the part before. The first part's marks are the
-// file's.
-func JoinArgs(parts []Input, out string) []string {
+// into out, a part's nth track going on after the nth of the part before,
+// the first part's marks the file's. mkvmerge starts a part where the
+// longest track of the one before ends, which holds the picture still for
+// as long as that ran over (8 seconds in a trial, 2026-12-23 (Wed)): each
+// part is moved back by that. The parts' chapters don't follow, so they are
+// left out for a file of them all (Chapters); "" for none.
+func JoinArgs(parts []Input, chapters, out string) []string {
 	args := []string{"-o", out}
+	if chapters != "" {
+		args = append(args, "--chapters", chapters)
+	}
 	var to []string
 	for i, p := range parts {
-		args = append(args, options(p.Plan)...)
+		if i > 0 {
+			back := strconv.FormatInt(-parts[i-1].Over.Milliseconds(), 10)
+			for n := range p.Tracks {
+				args = append(args, "--sync", fmt.Sprintf("%d:%s", n, back))
+				to = append(to, fmt.Sprintf("%d:%d:%d:%d", i, n, i-1, n))
+			}
+		}
+		args = append(args, "--no-chapters")
 		if i > 0 {
 			args = append(args, "+")
-			for n, c := range p.Plan.Keep {
-				to = append(to, fmt.Sprintf("%d:%d:%d:%d", i, c.Stream.Index, i-1, parts[i-1].Plan.Keep[n].Stream.Index))
-			}
 		}
 		args = append(args, p.Path)
 	}
 	return append(args, "--append-to", list(to))
+}
+
+// Chapters is where a file's chapters start.
+func Chapters(ctx context.Context, r run.Runner, path string) ([]time.Duration, error) {
+	out, err := r.Run(ctx, "mkvextract", path, "chapters", "--simple")
+	if err != nil {
+		return nil, err
+	}
+	var at []time.Duration
+	for _, line := range strings.Split(string(out), "\n") {
+		if key, val, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.HasPrefix(key, "CHAPTER") && !strings.HasSuffix(key, "NAME") {
+			d, err := clock(val)
+			if err != nil {
+				return nil, err
+			}
+			at = append(at, d)
+		}
+	}
+	return at, nil
+}
+
+// ChaptersFile is chapters starting at the times given, numbered, as
+// mkvmerge reads them.
+func ChaptersFile(at []time.Duration) string {
+	var b strings.Builder
+	for i, d := range at {
+		fmt.Fprintf(&b, "CHAPTER%02d=%02d:%02d:%02d.%03d\nCHAPTER%02dNAME=Chapter %d\n",
+			i+1, int(d.Hours()), int(d.Minutes())%60, int(d.Seconds())%60, d.Milliseconds()%1000, i+1, i+1)
+	}
+	return b.String()
+}
+
+// clock reads HH:MM:SS.fraction.
+func clock(s string) (time.Duration, error) {
+	var h, m int
+	var sec float64
+	if _, err := fmt.Sscanf(strings.ReplaceAll(s, ":", " "), "%d %d %f", &h, &m, &sec); err != nil {
+		return 0, fmt.Errorf("%q isn't a time", s)
+	}
+	return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(sec*float64(time.Second)), nil
+}
+
+// Write runs mkvmerge to write a file. Its exit status 1 is a file written
+// with warnings, which are returned: the caller checks the file.
+func Write(ctx context.Context, r run.Runner, args []string) (warnings []string, err error) {
+	out, err := r.Run(ctx, "mkvmerge", args...)
+	var exit interface{ ExitCode() int }
+	if err == nil || !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if w, ok := strings.CutPrefix(strings.TrimSpace(line), "Warning: "); ok {
+			warnings = append(warnings, w)
+		}
+	}
+	return warnings, nil
+}
+
+// Picture is how long a file's video track is by its own statistics, which
+// every file mkvmerge writes has.
+func (f File) Picture() (time.Duration, error) {
+	for _, t := range f.Tracks {
+		if t.Type != "video" {
+			continue
+		}
+		d, err := clock(t.Properties.Duration)
+		if err != nil {
+			return 0, fmt.Errorf("the picture's length: %w", err)
+		}
+		return d, nil
+	}
+	return 0, errors.New("no video track")
 }
 
 // options picks and marks a plan's tracks in the file named next.

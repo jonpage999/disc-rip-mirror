@@ -151,18 +151,25 @@ func trackRows(title makemkv.Title, p tracks.Plan) []trackRow {
 	return out
 }
 
-// cut gives the file to file for a title: the rip itself when it already is
-// what the plan wants, or a new one beside it with the plan's tracks alone,
-// checked. The rip stays until the disc is filed, so a choice can still
-// change after a filing that stopped. A cut finished by an earlier filing
-// with the same plan is used again.
-func cut(ctx context.Context, r run.Runner, f Filing, say func(string)) (string, error) {
-	if f.Tracks == nil {
-		return f.From, nil
-	}
-	if len(f.Parts) > 0 {
+// ready gives the file to file for a title: its rip, or that cut to the
+// plan's tracks, or it and its parts joined. The notes are what to look at.
+func ready(ctx context.Context, r run.Runner, f Filing, say func(string)) (string, []string, error) {
+	switch {
+	case f.Tracks == nil:
+		return f.From, nil, nil
+	case len(f.Parts) > 0:
 		return join(ctx, r, f, say)
 	}
+	out, err := cut(ctx, r, f, false, say)
+	return out, nil, err
+}
+
+// cut is the rip itself when it already is what the plan wants (unless
+// always), or a new file beside it with the plan's tracks alone, checked.
+// The rip stays until the disc is filed, so a choice can still change after
+// a filing that stopped. A cut finished by an earlier filing with the same
+// plan is used again.
+func cut(ctx context.Context, r run.Runner, f Filing, always bool, say func(string)) (string, error) {
 	in, err := mkvmerge.Identify(ctx, r, f.From)
 	if err != nil {
 		return "", err
@@ -170,7 +177,7 @@ func cut(ctx context.Context, r run.Runner, f Filing, say func(string)) (string,
 	if err := mkvmerge.Match(f.title, in); err != nil {
 		return "", err
 	}
-	if mkvmerge.Already(*f.Tracks, in.Duration(), in) {
+	if !always && mkvmerge.Already(*f.Tracks, in.Duration(), in) {
 		return f.From, nil
 	}
 	base := filepath.Join(filepath.Dir(f.From), fmt.Sprintf("cut%02d", f.Index))
@@ -183,7 +190,7 @@ func cut(ctx context.Context, r run.Runner, f Filing, say func(string)) (string,
 	}
 	os.Remove(record)
 	say(fmt.Sprintf("writing title %d with the %d of its %d tracks you keep", f.Index, len(f.Tracks.Keep), len(in.Tracks)))
-	_, err = r.Run(ctx, "mkvmerge", mkvmerge.Args(*f.Tracks, f.From, out)...)
+	_, err = mkvmerge.Write(ctx, r, mkvmerge.Args(*f.Tracks, f.From, out))
 	if err == nil {
 		var g mkvmerge.File
 		if g, err = mkvmerge.Identify(ctx, r, out); err == nil {

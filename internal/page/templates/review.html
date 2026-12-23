@@ -3,7 +3,7 @@
 {{template "state" .State}}
 {{if .Filed}}
 <p class="status ok"><b>ok:</b> filed {{.Filed.At.Format "2006-01-02T15:04:05Z"}} into the outbox; what was left of the disc is removed.</p>
-<ul>{{range .Filed.Files}}<li>title {{.Index}}{{range .Parts}}, then title {{.Index}} of {{.Volume}}{{end}}: {{.Tree}}/{{.Name}}</li>{{end}}</ul>
+<ul>{{range .Filed.Files}}<li>title {{.Index}}{{range .Parts}}, then title {{.Index}} of {{.Volume}}{{end}}: {{.Tree}}/{{.Name}}{{range .Notes}}<p class="status warn"><b>WARNING:</b> check before it is ingested: {{.}}</p>{{end}}</li>{{end}}</ul>
 {{else}}
 {{range .Problems}}<p class="status fail"><b>FAIL:</b> {{.}}</p>{{end}}
 {{if .Files}}<p>Filing cuts each file to the tracks kept - writing it again, minutes for a Blu-ray film - and moves it into the outbox, then removes what is left of the disc, the tracks not kept with it. Parts are joined into the one file on the way, and a disc that was only a part goes with it. The ingest action moves them on into the libraries:</p>

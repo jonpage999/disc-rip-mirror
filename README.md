@@ -78,8 +78,12 @@ page ends it. A form posted from another site is refused, the login's included.
   not yet filed, and then the next. Each part keeps the tracks chosen on its own disc's
   page, and those have to line up - as many, each the same kind, language, format and
   channels, in order - or the review names the first difference and nothing is filed.
-  Filing appends them with `mkvmerge` in one go, nothing re-encoded, and checks the tracks
-  and that the length is the parts' sum. The first part gives the file its name and marks.
+  Filing cuts each part to its tracks, then appends them with `mkvmerge`, nothing
+  re-encoded. A part that runs on past its picture (a late subtitle, longer sound) would
+  hold the picture still at the join: the next is moved back by that much. The chapters
+  are written again to match, and the joined picture must be as long as the parts'
+  together. The review then says where each part starts, to play the file over, and
+  anything `mkvmerge` warned of. The first part gives the file its name and marks.
   A disc that was only a part needs no identifying and is closed with the first; one with
   other titles ripped stays for them, and can't be filed before the first part's.
 - **A finished rip is never deleted but by filing** (Titanic's first disc was, over a
@@ -145,7 +149,8 @@ own (the operator, 2026-12-22).
 
 ## Tests
 
-`bin/test` - podman only.
+`bin/test` - podman only. `bin/test-tools` joins made-up DVD video with the real
+`mkvmerge` and `ffmpeg`, in the page's image: run it after a change to cutting or joining.
 
 ## The image
 

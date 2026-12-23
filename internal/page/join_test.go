@@ -95,7 +95,7 @@ func TestAFilmOverTwoDiscs(t *testing.T) {
 			line = c
 		}
 	}
-	if !strings.Contains(line, " + "+filepath.Join(s.work, secondName, "titles", "title00.mkv")+" --append-to 1:0:0:0,1:1:0:1,") {
+	if !strings.Contains(line, " + "+filepath.Join(s.work, secondName, "titles", "cut00.mkv")+" --append-to 1:0:0:0,1:1:0:1,") {
 		t.Errorf("joined with %s", line)
 	}
 	for _, n := range []string{jobName, secondName} {
@@ -107,7 +107,7 @@ func TestAFilmOverTwoDiscs(t *testing.T) {
 			t.Errorf("%s's rips are left", n)
 		}
 	}
-	s.has(one+"/review", "title 0, then title 0 of A_FRENCH_FILM_2")
+	s.has(one+"/review", "title 0, then title 0 of A_FRENCH_FILM_2", "part 2 starts at 1:52:07: play the file over that point", "private data does not match")
 }
 
 // A second disc with a title of its own left stays for it.
@@ -177,11 +177,10 @@ func TestAJoinOfTheWrongLength(t *testing.T) {
 	s.post("/job/"+jobName+"/choose", part(url.Values{"part-0": {secondName + "/0"}}))
 	s.post("/job/"+jobName+"/file", url.Values{})
 	s.srv.Wait()
-	s.has("/job/"+jobName+"/review", "1h52m7s long, the title 3h44m14s", "File them")
+	s.has("/job/"+jobName+"/review", "the joined picture is 1h52m7s long, its parts&#39; 3h44m14s", "File them")
 	for _, n := range []string{jobName, secondName} {
-		left, _ := filepath.Glob(filepath.Join(s.work, n, "titles", "*"))
-		if len(left) != 1 || LoadFiled(filepath.Join(s.work, n)) != nil {
-			t.Errorf("%s: left %q", n, left)
+		if _, err := os.Stat(filepath.Join(s.work, n, "titles", "title00.mkv")); err != nil || LoadFiled(filepath.Join(s.work, n)) != nil {
+			t.Errorf("%s: its rip %v", n, err)
 		}
 	}
 	s.joinedAs = 2 * oneLength

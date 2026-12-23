@@ -250,6 +250,8 @@ type Filing struct {
 	Tracks *tracks.Plan `json:"tracks,omitempty"`
 	// Parts are joined on after From, into the one file.
 	Parts []PartFile `json:"parts,omitempty"`
+	// Notes are what to look at in the file once written.
+	Notes []string `json:"notes,omitempty"`
 	title makemkv.Title
 }
 

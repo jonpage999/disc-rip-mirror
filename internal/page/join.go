@@ -187,63 +187,115 @@ type joined struct {
 	Tracks TrackChoice   `json:"tracks"`
 	Parts  []Part        `json:"parts"`
 	Each   []TrackChoice `json:"each"`
+	Notes  []string      `json:"notes"`
 }
 
 // join writes a title and its parts as one file beside the title's rip,
-// each cut to its kept tracks, nothing re-encoded, and checks the tracks
-// and the length. One finished by an earlier filing of the same choices is
-// used again. The rips stay until the disc is filed.
-func join(ctx context.Context, r run.Runner, f Filing, say func(string)) (string, error) {
+// nothing re-encoded: each cut to its kept tracks first, which says how far
+// each runs on past its picture, then put together with that taken off. The
+// picture must be as long as the parts' together: longer is a gap, shorter
+// a loss. One finished by an earlier filing of the same choices is used
+// again. The rips stay until the disc is filed.
+func join(ctx context.Context, r run.Runner, f Filing, say func(string)) (string, []string, error) {
 	was := joined{Tracks: asChoice(*f.Tracks)}
-	all := []PartFile{{Part: Part{Index: f.Index}, From: f.From, Tracks: f.Tracks, title: f.title}}
+	all := []Filing{{Index: f.Index, From: f.From, Tracks: f.Tracks, title: f.title}}
 	for _, p := range f.Parts {
 		was.Parts = append(was.Parts, p.Part)
 		was.Each = append(was.Each, asChoice(*p.Tracks))
-		all = append(all, p)
+		all = append(all, Filing{Index: p.Index, From: p.From, Tracks: p.Tracks, title: p.title})
 	}
 	base := filepath.Join(filepath.Dir(f.From), fmt.Sprintf("joined%02d", f.Index))
 	out, record := base+".mkv", base+".json"
 	if b, err := os.ReadFile(record); err == nil {
 		var old joined
-		if _, err := os.Stat(out); err == nil && json.Unmarshal(b, &old) == nil && reflect.DeepEqual(old, was) {
-			return out, nil
+		if _, err := os.Stat(out); err == nil && json.Unmarshal(b, &old) == nil {
+			notes := old.Notes
+			if old.Notes = nil; reflect.DeepEqual(old, was) {
+				return out, notes, nil
+			}
 		}
 	}
 	os.Remove(record)
+	fail := func(err error) (string, []string, error) {
+		os.Remove(out)
+		os.Remove(record)
+		return "", nil, err
+	}
 	var in []mkvmerge.Input
-	var length time.Duration
+	var cuts []string
+	var picture time.Duration
+	var chapters []time.Duration
 	for n, p := range all {
-		file, err := mkvmerge.Identify(ctx, r, p.From)
-		if err == nil {
-			err = mkvmerge.Match(p.title, file)
-		}
+		path, err := cut(ctx, r, p, true, func(what string) { say(fmt.Sprintf("part %d of %d: %s", n+1, len(all), what)) })
 		if err != nil {
-			return "", fmt.Errorf("part %d: %w", n+1, err)
+			return fail(fmt.Errorf("part %d: %w", n+1, err))
 		}
-		in = append(in, mkvmerge.Input{Path: p.From, Plan: *p.Tracks})
-		length += file.Duration()
+		cuts = append(cuts, path)
+		file, err := mkvmerge.Identify(ctx, r, path)
+		if err != nil {
+			return fail(err)
+		}
+		long, err := file.Picture()
+		if err != nil {
+			return fail(fmt.Errorf("part %d: %w", n+1, err))
+		}
+		if n > 0 {
+			was.Notes = append(was.Notes, "part "+strconv.Itoa(n+1)+" starts at "+clock(picture)+": play the file over that point")
+		}
+		starts, err := mkvmerge.Chapters(ctx, r, path)
+		if err != nil {
+			return fail(fmt.Errorf("part %d's chapters: %w", n+1, err))
+		}
+		for _, c := range starts {
+			chapters = append(chapters, picture+c)
+		}
+		in = append(in, mkvmerge.Input{Path: path, Tracks: len(file.Tracks), Over: max(0, file.Duration()-long)})
+		picture += long
 	}
 	say(fmt.Sprintf("joining title %d's %d parts into one file", f.Index, len(all)))
-	_, err := r.Run(ctx, "mkvmerge", mkvmerge.JoinArgs(in, out)...)
-	if err == nil {
-		var g mkvmerge.File
-		if g, err = mkvmerge.Identify(ctx, r, out); err == nil {
-			err = mkvmerge.Check(*f.Tracks, length, g)
+	list := ""
+	if len(chapters) > 0 {
+		list = base + ".chapters"
+		if err := os.WriteFile(list, []byte(mkvmerge.ChaptersFile(chapters)), 0o644); err != nil {
+			return fail(err)
 		}
+		defer os.Remove(list)
 	}
-	var b []byte
-	if err == nil {
-		b, err = json.Marshal(was)
+	warnings, err := mkvmerge.Write(ctx, r, mkvmerge.JoinArgs(in, list, out))
+	if err != nil {
+		return fail(err)
 	}
+	for _, w := range warnings {
+		was.Notes = append(was.Notes, "mkvmerge says: "+w)
+	}
+	g, err := mkvmerge.Identify(ctx, r, out)
+	if err != nil {
+		return fail(err)
+	}
+	// Its length is the picture's and what any part ran over by.
+	if err := mkvmerge.Check(*f.Tracks, g.Duration(), g); err != nil {
+		return fail(err)
+	}
+	long, err := g.Picture()
+	if err != nil {
+		return fail(err)
+	}
+	if (long - picture).Abs() > time.Second {
+		return fail(fmt.Errorf("the joined picture is %s long, its parts' %s", long.Round(time.Second), picture.Round(time.Second)))
+	}
+	b, err := json.Marshal(was)
 	if err == nil {
 		err = os.WriteFile(record, b, 0o644)
 	}
 	if err != nil {
-		os.Remove(out)
-		os.Remove(record)
-		return "", err
+		return fail(err)
 	}
-	return out, nil
+	// The rips are still there; what was cut from them for this is done with.
+	for _, c := range cuts {
+		os.Remove(c)
+		os.Remove(strings.TrimSuffix(c, ".mkv") + ".json")
+	}
+	return out, was.Notes, nil
 }
 
 // partsFiled closes each other disc whose every ripped title went into the

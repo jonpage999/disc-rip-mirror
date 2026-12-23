@@ -175,21 +175,14 @@ func identified(dur time.Duration, specs []string) []byte {
 	var ts []string
 	for i, s := range specs {
 		p := strings.Split(s, ":")
-		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v}}`,
-			i, p[0], p[1], strings.HasSuffix(s, ":d"), strings.HasSuffix(s, ":f")))
+		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v,"tag_duration":"%02d:%02d:%02d.000000000"}}`,
+			i, p[0], p[1], strings.HasSuffix(s, ":d"), strings.HasSuffix(s, ":f"), int(dur.Hours()), int(dur.Minutes())%60, int(dur.Seconds())%60))
 	}
 	return []byte(fmt.Sprintf(`{"container":{"recognized":true,"properties":{"duration":%d}},"tracks":[%s]}`, dur, strings.Join(ts, ",")))
 }
 
 // merged is what mkvmerge would write from theFilm by its arguments.
 func merged(args []string) []string {
-	// A joined file's marks are its first part's: the rest follow the rip's name.
-	for i, a := range args {
-		if strings.HasSuffix(a, ".mkv") && i > 2 {
-			args = args[:i]
-			break
-		}
-	}
 	val := func(flag string) string {
 		for i, a := range args {
 			if a == flag {
@@ -220,6 +213,12 @@ func merged(args []string) []string {
 	return out
 }
 
+// warned is mkvmerge's exit status for a file written with warnings.
+type warned struct{}
+
+func (warned) Error() string { return "exit status 1" }
+func (warned) ExitCode() int { return 1 }
+
 // on fakes ffmpeg - it writes the file named last - and mkvmerge on the
 // film: what it writes is the list of tracks it was asked to keep.
 func (s *scene) on(line string) ([]byte, error, bool) {
@@ -231,6 +230,10 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 	const length = time.Hour + 52*time.Minute + 7*time.Second
 	f := strings.Fields(line)
 	switch {
+	case strings.HasPrefix(line, "mkvmerge -o ") && strings.Contains(line, " + "):
+		b, _ := os.ReadFile(f[slices.Index(f, "--no-chapters")+1])
+		os.WriteFile(f[2], b, 0o644)
+		return []byte("Warning: The codec's private data does not match\n"), warned{}, true
 	case strings.HasPrefix(line, "mkvmerge -o "):
 		s.mu.Lock()
 		broken := s.cutFails
@@ -240,6 +243,8 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 			return nil, fmt.Errorf("no space left on device"), true
 		}
 		return nil, nil, true
+	case strings.HasPrefix(line, "mkvextract "):
+		return []byte("CHAPTER01=00:00:00.000\nCHAPTER01NAME=Chapter 01\nCHAPTER02=00:10:00.500\nCHAPTER02NAME=x\n"), nil, true
 	case strings.HasPrefix(line, "mkvmerge -J ") && strings.Contains(line, "/cut"):
 		b, _ := os.ReadFile(f[2])
 		return identified(length, strings.Fields(string(b))), nil, true
@@ -651,7 +656,7 @@ func TestNothingToCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := Filing{Index: 0, From: res.Titles[0].File, Tracks: &p, title: title}
-	if got, err := cut(context.Background(), s.fake, f, func(string) {}); err != nil || got != f.From {
+	if got, err := cut(context.Background(), s.fake, f, false, func(string) {}); err != nil || got != f.From {
 		t.Errorf("%q %v", got, err)
 	}
 	if len(s.fake.Calls) != 1 {

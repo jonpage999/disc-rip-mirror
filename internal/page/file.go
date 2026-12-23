@@ -224,7 +224,7 @@ func File(ctx context.Context, r run.Runner, res *job.Result, plan []Filing, h H
 			log("==> an earlier plan is still with the filer - waiting for its answer")
 		} else {
 			for i, f := range pending {
-				from, err := cut(ctx, r, f, func(what string) {
+				from, notes, err := ready(ctx, r, f, func(what string) {
 					log("==> %s", what)
 					say(fmt.Sprintf("filing: %s (file %d of %d)", what, i+1, len(pending)))
 				})
@@ -232,6 +232,8 @@ func File(ctx context.Context, r run.Runner, res *job.Result, plan []Filing, h H
 					return fmt.Errorf("title %d's tracks: %w", f.Index, err)
 				}
 				pending[i].From = from
+				f.Notes = notes
+				byIndex[f.Index] = f
 			}
 			say("filing: moving the files")
 			b, err := h.planLines(name, pending)

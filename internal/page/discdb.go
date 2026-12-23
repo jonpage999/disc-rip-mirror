@@ -116,6 +116,9 @@ func ApplyMatch(c *Choices, d discdb.Disc, pairs map[int]discdb.Title, res *job.
 			ch = TitleChoice{Use: UseEpisode, Season: p.Season, First: p.Episode, Name: p.Name, Matched: true}
 		}
 		ch.Tracks = c.Titles[t.Index].Tracks
+		if ch.Use != UseSkip {
+			ch.Parts = c.Titles[t.Index].Parts
+		}
 		c.Titles[t.Index] = ch
 	}
 }

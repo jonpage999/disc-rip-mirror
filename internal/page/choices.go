@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -60,6 +61,8 @@ type TitleChoice struct {
 	Matched bool `json:"matched,omitempty"`
 	// Tracks is the operator's own choice of tracks; nil keeps the rule's.
 	Tracks *TrackChoice `json:"tracks,omitempty"`
+	// Parts are the titles joined on after this one, in order.
+	Parts []Part `json:"parts,omitempty"`
 }
 
 func choicesPath(dir string) string { return filepath.Join(dir, "choices.json") }
@@ -130,6 +133,17 @@ func (c *Choices) Suggest(res *job.Result) {
 		return
 	}
 	open := func(i int) bool { t, ok := c.Titles[i]; return !ok || t.Suggested }
+	// A title joined onto another of this disc isn't one of its own.
+	for _, ch := range c.Titles {
+		for _, p := range ch.Parts {
+			if p.Job == filepath.Base(res.Dir) {
+				titles = slices.DeleteFunc(titles, func(t job.Title) bool { return t.Index == p.Index })
+			}
+		}
+	}
+	if len(titles) == 0 {
+		return
+	}
 	switch c.Kind {
 	case tmdb.Movie:
 		longest := titles[0]
@@ -234,7 +248,9 @@ type Filing struct {
 	Name  string `json:"name"` // the path beneath it
 	// Tracks is what the file keeps; nil keeps all of them.
 	Tracks *tracks.Plan `json:"tracks,omitempty"`
-	title  makemkv.Title
+	// Parts are joined on after From, into the one file.
+	Parts []PartFile `json:"parts,omitempty"`
+	title makemkv.Title
 }
 
 // Libraries are where filed titles go: the outbox's folder for each
@@ -256,6 +272,8 @@ func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 	movies := 0
 	seen := map[string]int{}
 	prog := loadProgress(res.Dir)
+	name := filepath.Base(res.Dir)
+	used := partsUsed(filepath.Dir(res.Dir))
 	for _, t := range ripped(res) {
 		if prog.moved(t.Index) {
 			// Filed by a filing a stop cut short: the next goes on.
@@ -267,6 +285,14 @@ func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 			}
 			if c.Titles[t.Index].Use == UseMovie {
 				movies++
+			}
+			continue
+		}
+		if u := used[Part{name, t.Index}]; len(u) > 0 && u[0].Part != (Part{name, t.Index}) {
+			// Its file is the other title's. Filing this disc removes its
+			// rips, so one still to be joined comes first.
+			if u[0].Job != name && !u[0].Filed {
+				problems = append(problems, fmt.Sprintf("title %d is joined onto title %d of %s: file that disc first", t.Index, u[0].Index, u[0].Volume))
 			}
 			continue
 		}
@@ -307,6 +333,12 @@ func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 			continue
 		}
 		f := Filing{Index: t.Index, From: t.File, To: to, Tree: tree, Name: rel, Tracks: keep}
+		if len(ch.Parts) > 0 {
+			if f.Parts, err = parts(res, t, c, keep, used); err != nil {
+				problems = append(problems, fmt.Sprintf("title %d: %v", t.Index, err))
+				continue
+			}
+		}
 		if d := discTitle(res, t.Index); d != nil {
 			f.title = *d
 		}

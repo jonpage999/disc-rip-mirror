@@ -263,21 +263,34 @@ func File(ctx context.Context, r run.Runner, res *job.Result, plan []Filing, h H
 			}
 		}
 	}
-	b, err := json.MarshalIndent(Filed{At: now.UTC(), Files: prog.Done}, "", "  ")
-	if err != nil {
+	// The other discs' first: filing again, after a stop here, does them.
+	if err := partsFiled(res, prog.Done, now, log); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filedPath(res.Dir), append(b, '\n'), 0o644); err != nil {
+	if err := recordFiled(res.Dir, prog.Done, now); err != nil {
 		return err
 	}
 	os.Remove(progressPath(res.Dir))
+	removeRips(res.Dir, log)
+	return nil
+}
+
+func recordFiled(dir string, files []Filing, now time.Time) error {
+	b, err := json.MarshalIndent(Filed{At: now.UTC(), Files: files}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filedPath(dir), append(b, '\n'), 0o644)
+}
+
+// removeRips removes what is left of a filed job's titles.
+func removeRips(dir string, log func(string, ...any)) {
 	for _, d := range []string{"titles", "previews", "raw"} {
-		log("==> removing the job's %s", d)
-		if err := os.RemoveAll(filepath.Join(res.Dir, d)); err != nil {
-			log("WARNING: couldn't remove %s: %v", filepath.Join(res.Dir, d), err)
+		log("==> removing %s's %s", filepath.Base(dir), d)
+		if err := os.RemoveAll(filepath.Join(dir, d)); err != nil {
+			log("WARNING: couldn't remove %s: %v", filepath.Join(dir, d), err)
 		}
 	}
-	return nil
 }
 
 // wait waits for the filer's answer: its <job>.done, the plan gone.

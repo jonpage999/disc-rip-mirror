@@ -59,7 +59,10 @@ type scene struct {
 	rawJ   []byte // what mkvmerge -J says of the raw rip
 	files  string // 7-Zip's listing of the disc
 	noList error  // 7-Zip can't read the disc
-	c      Config // All, Armed, Event and Poll
+	// reading is what the page could say while MakeMKV read the disc.
+	reading    Reading
+	wasReading bool
+	c          Config // All, Armed, Event and Poll
 }
 
 func newScene(t *testing.T) *scene {
@@ -72,7 +75,8 @@ func newScene(t *testing.T) *scene {
 func (s *scene) on(line string) ([]byte, error, bool) {
 	f := strings.Fields(line)
 	switch {
-	case strings.HasPrefix(line, "makemkvcon -r --cache=1 --minlength=0 info "):
+	case strings.HasPrefix(line, "makemkvcon -r --cache=1 --minlength=0 --progress="+filepath.Join(s.work, "reading.log")+" info "):
+		s.reading, s.wasReading = LoadReading(s.work, time.Now())
 		return s.sample, nil, true
 	case line == "7z l -slt -tudf /dev/sr1":
 		return []byte(s.files), s.noList, true
@@ -116,6 +120,12 @@ func TestAJobEndToEnd(t *testing.T) {
 	dir := filepath.Join(s.work, "20261222-153000-A_FRENCH_FILM")
 	if res.Dir != dir {
 		t.Errorf("dir %s", res.Dir)
+	}
+	if !s.wasReading || !s.reading.Started.Equal(res.Started) {
+		t.Errorf("while it was read: %v %+v", s.wasReading, s.reading)
+	}
+	if _, ok := LoadReading(s.work, time.Now()); ok || exists(filepath.Join(s.work, "reading.log")) {
+		t.Error("still said to be read")
 	}
 	if len(res.Titles) != 2 || res.Titles[0].Status != "ripped" || res.Titles[1].Status != "ripped" {
 		t.Fatalf("titles %+v", res.Titles)
@@ -448,5 +458,42 @@ func TestWritten(t *testing.T) {
 	empty(raw)
 	if left, _ := os.ReadDir(raw); len(left) != 0 {
 		t.Errorf("left %v", left)
+	}
+}
+
+// MakeMKV's progress file: the last step it named, and how far it is. The
+// lines are its own, version 2.1.0 (2026-12-23).
+func TestParseProgress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p")
+	for _, c := range []struct {
+		text, what string
+		percent    int
+	}{
+		{"", "", 0},
+		{"PRGT:5018,0,\"Scanning CD-ROM devices\"\nPRGC:5018,0,\"Scanning CD-ROM devices\"\nPRGV:0,0,65536\nPRGV:65536,32768,65536\n", "Scanning CD-ROM devices", 50},
+		{"PRGT:1,0,\"One\"\nPRGV:9,65536,65536\nPRGT:2,0,\"Two, then\"\n", "Two, then", 0},
+		{"PRGT:1,0,\"One\"\nPRGV:0,65536,65536\nPRGV:0,655", "One", 100}, // cut off mid-write
+	} {
+		os.WriteFile(path, []byte(c.text), 0o644)
+		if what, percent := parseProgress(path); what != c.what || percent != c.percent {
+			t.Errorf("%q: %q %d%%", c.text, what, percent)
+		}
+	}
+}
+
+// A reading whose rip died isn't said for ever; one that fails is taken back.
+func TestAReadingThatEnds(t *testing.T) {
+	s := newScene(t)
+	s.sample = nil
+	if _, err := s.run(); err == nil {
+		t.Fatal("no error")
+	}
+	if _, ok := LoadReading(s.work, time.Now()); !s.wasReading || ok {
+		t.Errorf("was %v, still %v", s.wasReading, ok)
+	}
+	stop := Config{Work: s.work}.reading(time.Now())
+	defer stop()
+	if _, ok := LoadReading(s.work, time.Now().Add(Stale+time.Minute)); ok {
+		t.Error("a dead one is still said")
 	}
 }

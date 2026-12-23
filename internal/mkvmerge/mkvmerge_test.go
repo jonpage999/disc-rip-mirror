@@ -134,3 +134,23 @@ func TestArgsWithNoSubtitles(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 }
+
+// Parts joined: each cut to its own tracks, the nth going on after the
+// nth before it, though their numbers differ. The real mkvmerge 92 took this
+// form (2026-12-23 (Wed)).
+func TestJoinArgs(t *testing.T) {
+	plan := func(audio int) tracks.Plan {
+		return tracks.Plan{Keep: []tracks.Choice{
+			{Stream: makemkv.Stream{Index: 0, Kind: makemkv.Video}},
+			{Stream: makemkv.Stream{Index: audio, Kind: makemkv.Audio}, Default: true},
+		}}
+	}
+	got := strings.Join(JoinArgs([]Input{{"a", plan(1)}, {"b", plan(2)}, {"c", plan(3)}}, "out"), " ")
+	want := "-o out --default-track-flag 1:1 --video-tracks 0 --audio-tracks 1 --no-subtitles a" +
+		" --default-track-flag 2:1 --video-tracks 0 --audio-tracks 2 --no-subtitles + b" +
+		" --default-track-flag 3:1 --video-tracks 0 --audio-tracks 3 --no-subtitles + c" +
+		" --append-to 1:0:0:0,1:2:0:1,2:0:1:0,2:3:1:2"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}

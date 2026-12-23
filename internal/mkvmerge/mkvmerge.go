@@ -91,8 +91,38 @@ func Match(t makemkv.Title, f File) error {
 // Args is mkvmerge's command line writing out from in with only the
 // plan's tracks, marked. Track IDs are stream indexes (Match holds that).
 func Args(p tracks.Plan, in, out string) []string {
-	var video, audio, subs []string
+	return append(append([]string{"-o", out}, options(p)...), in)
+}
+
+// Input is one part of a joined file: its rip, and its plan.
+type Input struct {
+	Path string
+	Plan tracks.Plan
+}
+
+// JoinArgs is mkvmerge's command line writing the parts one after another
+// into out, each with its plan's tracks alone, a part's nth kept track
+// going on after the nth of the part before. The first part's marks are the
+// file's.
+func JoinArgs(parts []Input, out string) []string {
 	args := []string{"-o", out}
+	var to []string
+	for i, p := range parts {
+		args = append(args, options(p.Plan)...)
+		if i > 0 {
+			args = append(args, "+")
+			for n, c := range p.Plan.Keep {
+				to = append(to, fmt.Sprintf("%d:%d:%d:%d", i, c.Stream.Index, i-1, parts[i-1].Plan.Keep[n].Stream.Index))
+			}
+		}
+		args = append(args, p.Path)
+	}
+	return append(args, "--append-to", list(to))
+}
+
+// options picks and marks a plan's tracks in the file named next.
+func options(p tracks.Plan) []string {
+	var video, audio, subs, args []string
 	for _, c := range p.Keep {
 		id := strconv.Itoa(c.Stream.Index)
 		switch c.Stream.Kind {
@@ -114,7 +144,7 @@ func Args(p tracks.Plan, in, out string) []string {
 	} else {
 		args = append(args, "--subtitle-tracks", list(subs))
 	}
-	return append(args, in)
+	return args
 }
 
 func flag(b bool) string {

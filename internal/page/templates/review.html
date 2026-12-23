@@ -3,12 +3,12 @@
 {{template "state" .State}}
 {{if .Filed}}
 <p class="status ok"><b>ok:</b> filed {{.Filed.At.Format "2006-01-02T15:04:05Z"}} into the outbox; what was left of the disc is removed.</p>
-<ul>{{range .Filed.Files}}<li>title {{.Index}}: {{.Tree}}/{{.Name}}</li>{{end}}</ul>
+<ul>{{range .Filed.Files}}<li>title {{.Index}}{{range .Parts}}, then title {{.Index}} of {{.Volume}}{{end}}: {{.Tree}}/{{.Name}}</li>{{end}}</ul>
 {{else}}
 {{range .Problems}}<p class="status fail"><b>FAIL:</b> {{.}}</p>{{end}}
-{{if .Files}}<p>Filing cuts each file to the tracks kept - writing it again, minutes for a Blu-ray film - and moves it into the outbox, then removes what is left of the disc, the tracks not kept with it. The ingest action moves them on into the libraries:</p>
+{{if .Files}}<p>Filing cuts each file to the tracks kept - writing it again, minutes for a Blu-ray film - and moves it into the outbox, then removes what is left of the disc, the tracks not kept with it. Parts are joined into the one file on the way, and a disc that was only a part goes with it. The ingest action moves them on into the libraries:</p>
 <table><thead><tr><th>Title</th><th>Library</th><th>File</th><th>Tracks kept</th></tr></thead><tbody>
-{{range .Files}}<tr><td>{{.Index}}</td><td>{{.Tree}}</td><td>{{.Name}}</td><td>{{with .Tracks}}{{range $n, $c := .Keep}}{{if $n}}; {{end}}{{$c.Stream.Kind}}{{with $c.Stream.Lang}} {{.}}{{end}}{{if $c.Default}} (default){{end}}{{if $c.Forced}} (forced){{end}}{{end}}{{else}}all{{end}}</td></tr>{{end}}</tbody></table>{{end}}
+{{range .Files}}<tr><td>{{.Index}}{{range .Parts}}, then title {{.Index}} of {{.Volume}}{{end}}</td><td>{{.Tree}}</td><td>{{.Name}}</td><td>{{with .Tracks}}{{range $n, $c := .Keep}}{{if $n}}; {{end}}{{$c.Stream.Kind}}{{with $c.Stream.Lang}} {{.}}{{end}}{{if $c.Default}} (default){{end}}{{if $c.Forced}} (forced){{end}}{{end}}{{else}}all{{end}}</td></tr>{{end}}</tbody></table>{{end}}
 {{if and .Files (not .Problems) (not .State.Busy)}}
 <form method="post" action="/job/{{.Name}}/file"><button>File them</button></form>{{end}}
 {{end}}

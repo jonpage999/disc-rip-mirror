@@ -1,7 +1,8 @@
 {{template "head" true}}
 <h1>Discs</h1>
-{{if .}}<table><thead><tr><th>Disc</th><th>Type</th><th>Ripped</th><th>Status</th></tr></thead><tbody>
-{{range .}}<tr><td><a href="/job/{{.Name}}">{{.Volume}}</a><br><small>{{.Name}}</small></td><td>{{.Type}}</td><td>{{.Ripped}}</td><td>{{.Status}}</td></tr>
+{{with .Reading}}<p class="status busy"><b>BUSY:</b> {{.}}. Its titles are listed here once it is read; this page refreshes itself.</p>{{end}}
+{{if .Rows}}<table><thead><tr><th>Disc</th><th>Type</th><th>Ripped</th><th>Status</th></tr></thead><tbody>
+{{range .Rows}}<tr><td><a href="/job/{{.Name}}">{{.Volume}}</a><br><small>{{.Name}}</small></td><td>{{.Type}}</td><td>{{.Ripped}}</td><td>{{.Status}}</td></tr>
 {{end}}</tbody></table>
-{{else}}<p>No discs. Arm video-rip and put a disc in.</p>{{end}}
+{{else if not .Reading}}<p>No discs. Arm video-rip and put a disc in.</p>{{end}}
 {{template "foot"}}

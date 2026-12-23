@@ -40,6 +40,7 @@ type scene struct {
 	refuse   map[int]string // a title the fake filer fails, and why
 	filerOff bool           // no filer running
 	cutFails bool           // mkvmerge fails part-way
+	joinedAs time.Duration  // the length of a joined file
 	mu       sync.Mutex
 }
 
@@ -182,6 +183,13 @@ func identified(dur time.Duration, specs []string) []byte {
 
 // merged is what mkvmerge would write from theFilm by its arguments.
 func merged(args []string) []string {
+	// A joined file's marks are its first part's: the rest follow the rip's name.
+	for i, a := range args {
+		if strings.HasSuffix(a, ".mkv") && i > 2 {
+			args = args[:i]
+			break
+		}
+	}
 	val := func(flag string) string {
 		for i, a := range args {
 			if a == flag {
@@ -235,6 +243,9 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 	case strings.HasPrefix(line, "mkvmerge -J ") && strings.Contains(line, "/cut"):
 		b, _ := os.ReadFile(f[2])
 		return identified(length, strings.Fields(string(b))), nil, true
+	case strings.HasPrefix(line, "mkvmerge -J ") && strings.Contains(line, "/joined"):
+		b, _ := os.ReadFile(f[2])
+		return identified(s.joinedAs, strings.Fields(string(b))), nil, true
 	case strings.HasPrefix(line, "mkvmerge -J "):
 		return identified(length, theFilm), nil, true
 	}
@@ -324,7 +335,7 @@ func TestAFilmFiled(t *testing.T) {
 	}
 	s.post("/job/"+jobName+"/choose", url.Values{"use-0": {"movie"}, "next": {"review"}})
 	c, _ := LoadChoices(s.dir)
-	if c.Titles[0] != (TitleChoice{Use: UseMovie}) {
+	if !reflect.DeepEqual(c.Titles[0], TitleChoice{Use: UseMovie}) {
 		t.Errorf("saved %+v", c.Titles[0])
 	}
 	review := s.page("/job/" + jobName + "/review")
@@ -456,7 +467,7 @@ func TestASeriesFromTMDB(t *testing.T) {
 		5: {Use: UseSkip, Suggested: true},
 	}
 	for i, w := range want {
-		if c.Titles[i] != w {
+		if !reflect.DeepEqual(c.Titles[i], w) {
 			t.Errorf("title %d: %+v, want %+v", i, c.Titles[i], w)
 		}
 	}

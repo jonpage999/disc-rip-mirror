@@ -231,6 +231,12 @@ type jobRow struct {
 	Ripped                     int
 }
 
+// indexView is the front page: the disc being read, if one is, and the jobs.
+type indexView struct {
+	Reading string
+	Rows    []jobRow
+}
+
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	entries, err := os.ReadDir(s.Work)
 	if err != nil {
@@ -238,6 +244,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rows []jobRow
+	used := partsUsed(s.Work)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -258,13 +265,22 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			row.Status = "filed"
 		case res.Ripped() == 0:
 			row.Status = "nothing ripped"
+		case allUsed(res, used) != "":
+			row.Status = "joined onto " + allUsed(res, used) + ", to be filed with it"
 		default:
 			row.Status = "waiting for a choice"
 		}
 		rows = append(rows, row)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Name > rows[j].Name })
-	s.render(w, "index.html", rows)
+	v := indexView{Rows: rows}
+	if rd, ok := job.LoadReading(s.Work, s.Now()); ok {
+		v.Reading = fmt.Sprintf("a disc is being read, for %s so far", clock(s.Now().Sub(rd.Started).Round(time.Second)))
+		if rd.What != "" {
+			v.Reading += fmt.Sprintf(" - MakeMKV: %s, %d%%", rd.What, rd.Percent)
+		}
+	}
+	s.render(w, "index.html", v)
 }
 
 // titleRow is one title on a job's page.
@@ -288,6 +304,10 @@ type titleRow struct {
 	// Pairs is TheDiscDB's record of the title in each match, by the
 	// match's place in the list; nil where it has none.
 	Pairs []*discdb.Title
+	// Joins are the choices of parts joined on after it; JoinedTo says
+	// which title it is itself joined onto.
+	Joins    []partSelect
+	JoinedTo string
 }
 
 type jobView struct {
@@ -314,8 +334,14 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 	if v.Filed == nil {
 		v.DiscDB = s.discLookup(res)
 	}
+	used, options := partsUsed(s.Work), partOptions(s.Work)
 	for _, t := range res.Titles {
 		row := titleRow{Title: t, Choice: c.Titles[t.Index], Flags: flags[t.Index]}
+		if u := used[Part{name, t.Index}]; len(u) > 0 {
+			row.JoinedTo = fmt.Sprintf("title %d of %s", u[0].Index, u[0].Volume)
+		} else if t.Status == "ripped" {
+			row.Joins = partSelects(Part{name, t.Index}, row.Choice.Parts, options)
+		}
 		if v.DiscDB != nil {
 			for _, m := range v.DiscDB.Matches {
 				var p *discdb.Title
@@ -468,6 +494,24 @@ func (s *Server) choose(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ch.Tracks = s.formTracks(r.Form, res, t, c)
+		if parts, sent := r.Form[fmt.Sprintf("part-%d", t.Index)]; !sent {
+			ch.Parts = c.Titles[t.Index].Parts
+		} else {
+			for _, v := range parts {
+				if v == "" {
+					continue
+				}
+				p, ok := parsePart(v)
+				if !ok {
+					s.fail(w, http.StatusBadRequest, "title %d: %q is not a title to join", t.Index, v)
+					return
+				}
+				ch.Parts = append(ch.Parts, p)
+			}
+		}
+		if use == UseSkip {
+			ch.Parts = nil
+		}
 		// TheDiscDB's answer kept as it was stays marked as its.
 		if old := c.Titles[t.Index]; old.Matched && old.Use == ch.Use && old.Season == ch.Season &&
 			old.First == ch.First && old.Last == ch.Last {

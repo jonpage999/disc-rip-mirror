@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -96,7 +97,7 @@ func TestTheDiscDBMatchUsed(t *testing.T) {
 	s.post("/job/"+jobName+"/thediscdb", url.Values{"path": {aFilmRecord.Path}})
 	c, _ := LoadChoices(s.dir)
 	if c.Kind != tmdb.Movie || c.Title != "Un Film Français" || c.Year != 2001 || c.TMDB != 77 ||
-		c.Titles[0] != (TitleChoice{Use: UseMovie, Matched: true}) {
+		!reflect.DeepEqual(c.Titles[0], TitleChoice{Use: UseMovie, Matched: true}) {
 		t.Fatalf("choices %+v", c)
 	}
 	if body := s.page("/job/" + jobName); !strings.Contains(body, "Use it as <b>matched</b>") {
@@ -170,7 +171,7 @@ func TestTheDiscDBSeries(t *testing.T) {
 		3: {Use: UseEpisode, Season: 1, First: 9, Name: "Nine (disc)", Matched: true},
 	}
 	for i, w := range want {
-		if c.Titles[i] != w {
+		if !reflect.DeepEqual(c.Titles[i], w) {
 			t.Errorf("title %d: %+v, want %+v", i, c.Titles[i], w)
 		}
 	}

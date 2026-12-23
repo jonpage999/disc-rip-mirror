@@ -113,8 +113,8 @@ func (c Config) logf(format string, a ...any) {
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
-func info(ctx context.Context, r run.Runner, source string) (*makemkv.Disc, error) {
-	out, err := r.Run(ctx, "makemkvcon", "-r", "--cache=1", everything, "info", source)
+func info(ctx context.Context, r run.Runner, c Config, source string) (*makemkv.Disc, error) {
+	out, err := r.Run(ctx, "makemkvcon", "-r", "--cache=1", everything, "--progress="+filepath.Join(c.Work, readingLog), "info", source)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,9 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	sweep(c)
 	res := &Result{Started: c.Now().UTC()}
 	c.logf("==> reading the disc in %s", c.Device)
-	disc, err := info(ctx, r, theDisc)
+	listed := c.reading(res.Started)
+	defer listed()
+	disc, err := info(ctx, r, c, theDisc)
 	if err != nil {
 		return nil, fmt.Errorf("reading the disc: %w", err)
 	}
@@ -161,6 +163,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	if err := writeJSON(filepath.Join(res.Dir, discFile), res); err != nil {
 		return nil, err
 	}
+	listed()
 
 	picked := disc.Titles
 	if !c.All {

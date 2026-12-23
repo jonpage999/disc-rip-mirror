@@ -160,6 +160,9 @@ func cut(ctx context.Context, r run.Runner, f Filing, say func(string)) (string,
 	if f.Tracks == nil {
 		return f.From, nil
 	}
+	if len(f.Parts) > 0 {
+		return join(ctx, r, f, say)
+	}
 	in, err := mkvmerge.Identify(ctx, r, f.From)
 	if err != nil {
 		return "", err

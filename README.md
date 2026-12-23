@@ -48,7 +48,10 @@ every session; a wrong password waits a second, one try at a time; "Log out" on 
 page ends it. A form posted from another site is refused, the login's included.
 
 - The front page lists the work area's discs, each with a status word: `waiting for you to
-  pick its titles`, `ripping title N, i of n`, `waiting for a choice`, `busy: ...`, `filed`, `nothing ripped`.
+  pick its titles`, `ripping title N, i of n`, `waiting for a choice`, `busy: ...`, `filed`, `nothing ripped`,
+  `joined onto <disc>, to be filed with it`; and above them, a disc being read now, for
+  how long and how far by MakeMKV's own count (`reading.json`, `internal/job/reading.go`):
+  its titles aren't known until that ends, minutes in. It refreshes itself.
 - **Picking** (`pick.go`): a disc `run` is waiting on shows every title with its length,
   size, tracks and everything MakeMKV says of it; the film or episodes TheDiscDB names are
   ticked; a Blu-ray's versions of one film (lengths within a tenth, at least half their
@@ -70,6 +73,15 @@ page ends it. A form posted from another site is refused, the login's included.
   (never an HD track's core), or it can't be filed. Filing then writes the title again
   with `mkvmerge`, those tracks alone, checked after, and files that; one with nothing to
   change is filed as it is. The rip itself stays until the whole disc is filed.
+- **Parts** (`join.go`): a film over two discs, or an episode in two titles, is one file.
+  On the first part's page, "In parts" picks the title that goes on its end, from any disc
+  not yet filed, and then the next. Each part keeps the tracks chosen on its own disc's
+  page, and those have to line up - as many, each the same kind, language, format and
+  channels, in order - or the review names the first difference and nothing is filed.
+  Filing appends them with `mkvmerge` in one go, nothing re-encoded, and checks the tracks
+  and that the length is the parts' sum. The first part gives the file its name and marks.
+  A disc that was only a part needs no identifying and is closed with the first; one with
+  other titles ripped stays for them, and can't be filed before the first part's.
 - Flagged, as WARNING lines: a title the same length as another with its segments in
   another order (a decoy, or another cut).
 - **Episode order by dragging** (`static/order.js`, a series disc): a title dropped on

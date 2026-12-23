@@ -4,6 +4,11 @@
 # (the page's stills and clips), git (TheDiscDB's data, fetched weekly by
 # disc-rip thediscdb refresh), and disc-rip. Each tarball is checked
 # against its SHA-256, read 2026-12-22.
+# apt reaches Debian over HTTPS alone - the service's network allows the
+# internet on 443, never 80 - with the CA bundle from the Go stage, as
+# Debian's slim image has none until ca-certificates is installed (named
+# to apt, whose OpenSSL doesn't look there by itself); apt
+# still checks every index against Debian's own signing keys.
 # Building accepts MakeMKV's EULA (makemkv-bin's install asks for it): the
 # operator holds a purchased licence, and the key itself comes from the
 # service's secrets at run time, never this image.
@@ -15,6 +20,9 @@ COPY internal/ internal/
 RUN --network=none CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /out/disc-rip ./cmd/disc-rip
 
 FROM docker.io/library/debian:trixie-20261218-slim AS makemkv
+COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
+    echo 'Acquire::https::CAInfo "/etc/ssl/certs/ca-certificates.crt";' > /etc/apt/apt.conf.d/90https-ca
 ARG MAKEMKV_OSS=2.1.1
 ARG MAKEMKV_OSS_SHA256=96b9ff3a4695544ec420b3b92da188d2e5e12724d287f7a0e5d6fba6f0e2efe5
 ARG MAKEMKV_BIN=2.1.0
@@ -34,7 +42,10 @@ RUN cd makemkv-bin-${MAKEMKV_BIN} && mkdir -p tmp && echo accepted > tmp/eula_ac
     make install DESTDIR=/out PREFIX=/usr
 
 FROM docker.io/library/debian:trixie-20261218-slim
-RUN apt-get update && apt-get install -y --no-install-recommends \
+COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
+    echo 'Acquire::https::CAInfo "/etc/ssl/certs/ca-certificates.crt";' > /etc/apt/apt.conf.d/90https-ca && \
+    apt-get update && apt-get install -y --no-install-recommends \
       libssl3t64 libexpat1 zlib1g libavcodec61 mkvtoolnix eject ffmpeg git ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/

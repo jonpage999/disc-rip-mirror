@@ -68,6 +68,10 @@ func TestPickingTitles(t *testing.T) {
 	if body := s.page("/"); !strings.Contains(body, "waiting for you to pick its titles") {
 		t.Errorf("index:\n%s", body)
 	}
+	// The list refreshes itself, so a disc shows as it is read.
+	if body := s.page("/"); !strings.Contains(body, `http-equiv="refresh"`) {
+		t.Errorf("the list doesn't refresh:\n%s", body)
+	}
 	body := s.page("/job/" + jobName)
 	for _, want := range []string{
 		"the disc is in the drive until you pick", "Rip the ticked titles",

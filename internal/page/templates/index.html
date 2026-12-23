@@ -1,4 +1,4 @@
-{{template "head" false}}
+{{template "head" true}}
 <h1>Discs</h1>
 {{if .}}<table><thead><tr><th>Disc</th><th>Type</th><th>Ripped</th><th>Status</th></tr></thead><tbody>
 {{range .}}<tr><td><a href="/job/{{.Name}}">{{.Volume}}</a><br><small>{{.Name}}</small></td><td>{{.Type}}</td><td>{{.Ripped}}</td><td>{{.Status}}</td></tr>

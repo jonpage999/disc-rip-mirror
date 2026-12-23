@@ -57,9 +57,9 @@ type discMatch struct {
 	Paired int
 }
 
-// discLookup finds the job's disc in TheDiscDB's copy, by its backup's
-// content hash. Never an error: a copy missing, or a job whose backup is
-// gone, is a page without a match, said so.
+// discLookup finds the job's disc in TheDiscDB's copy, by the content hash
+// read from it. Never an error: a copy missing, or a disc whose files
+// couldn't be read, is a page without a match, said so.
 func (s *Server) discLookup(res *job.Result) *discView {
 	if s.DiscDB == "" {
 		return nil
@@ -72,13 +72,14 @@ func (s *Server) discLookup(res *job.Result) *discView {
 	if cp.Index == nil {
 		return v
 	}
-	h, err := discdb.HashBackup(filepath.Join(res.Dir, "backup"))
-	if err != nil {
-		v.HashErr = err.Error()
+	if res.Hash == "" {
+		if v.HashErr = res.HashErr; v.HashErr == "" {
+			v.HashErr = "none was read"
+		}
 		return v
 	}
-	v.Hash = h
-	for _, d := range cp.Index.Find(h) {
+	v.Hash = res.Hash
+	for _, d := range cp.Index.Find(res.Hash) {
 		m := discMatch{Rec: d, Pairs: d.Pair(res.Disc.Titles)}
 		for _, t := range ripped(res) {
 			if _, ok := m.Pairs[t.Index]; ok {
@@ -113,6 +114,10 @@ func ApplyMatch(c *Choices, d discdb.Disc, pairs map[int]discdb.Title, res *job.
 			ch.Use = UseMovie
 		case p.Type == "Episode" && d.Kind == discdb.Series && p.Episode > 0:
 			ch = TitleChoice{Use: UseEpisode, Season: p.Season, First: p.Episode, Name: p.Name, Matched: true}
+		}
+		ch.Tracks = c.Titles[t.Index].Tracks
+		if ch.Use != UseSkip {
+			ch.Parts = c.Titles[t.Index].Parts
 		}
 		c.Titles[t.Index] = ch
 	}

@@ -134,3 +134,63 @@ func TestArgsWithNoSubtitles(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 }
+
+// Parts joined, each moved back by what the one before ran over; the form
+// the real mkvmerge is held to by internal/page's join_tools_test.go.
+func TestJoinArgs(t *testing.T) {
+	got := strings.Join(JoinArgs([]Input{{"a", 2, 8 * time.Second}, {"b", 2, 0}, {"c", 2, time.Second}}, "ch", "out"), " ")
+	want := "-o out --chapters ch --no-chapters a --sync 0:-8000 --sync 1:-8000 --no-chapters + b" +
+		" --sync 0:0 --sync 1:0 --no-chapters + c --append-to 1:0:0:0,1:1:0:1,2:0:1:0,2:1:1:1"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+type exit int
+
+func (e exit) Error() string { return fmt.Sprint("exit status ", int(e)) }
+func (e exit) ExitCode() int { return int(e) }
+
+// Exit status 1 is a file with warnings; 2 is no file.
+func TestWriteWarnings(t *testing.T) {
+	for code, want := range map[exit]bool{1: true, 2: false} {
+		r := &run.Fake{On: func(string) ([]byte, error, bool) {
+			return []byte("mkvmerge v92\nWarning: odd\nMultiplexing took 1 second.\n"), fmt.Errorf("mkvmerge: %w", code), true
+		}}
+		w, err := Write(context.Background(), r, []string{"-o", "x"})
+		if (err == nil) != want || want && (len(w) != 1 || w[0] != "odd") {
+			t.Errorf("exit %d: %q %v", code, w, err)
+		}
+	}
+}
+
+// Each track's own length, as mkvmerge -J gives it.
+func TestTrackLengths(t *testing.T) {
+	r := &run.Fake{On: func(string) ([]byte, error, bool) {
+		return []byte(`{"container":{"recognized":true,"properties":{"duration":1}},"tracks":[
+			{"id":0,"type":"video","properties":{"language":"und","tag_duration":"01:43:02.176000000"}},
+			{"id":1,"type":"audio","properties":{"language":"eng"}},
+			{"id":2,"type":"subtitles","properties":{"language":"eng","tag_duration":"01:43:34.000000000"}}]}`), nil, true
+	}}
+	f, err := Identify(context.Background(), r, "x")
+	if long, err := f.Picture(); err != nil || long != time.Hour+43*time.Minute+2176*time.Millisecond {
+		t.Errorf("picture %v %v", long, err)
+	}
+	if got := f.TrackLengths(); err != nil || got != "0 video und 01:43:02, 2 subtitles eng 01:43:34" {
+		t.Errorf("%q %v", got, err)
+	}
+}
+
+func TestChapters(t *testing.T) {
+	r := &run.Fake{On: func(string) ([]byte, error, bool) {
+		return []byte("CHAPTER01=00:00:00.000\nCHAPTER01NAME=a=b\nCHAPTER02=01:02:03.250000000\nCHAPTER02NAME=\n"), nil, true
+	}}
+	at, err := Chapters(context.Background(), r, "x")
+	if err != nil || len(at) != 2 || at[1] != time.Hour+2*time.Minute+3250*time.Millisecond {
+		t.Fatalf("%v %v", at, err)
+	}
+	want := "CHAPTER01=00:00:00.000\nCHAPTER01NAME=Chapter 1\nCHAPTER02=01:02:03.250\nCHAPTER02NAME=Chapter 2\n"
+	if got := ChaptersFile(at); got != want {
+		t.Errorf("%q", got)
+	}
+}

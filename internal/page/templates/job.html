@@ -46,11 +46,12 @@
 <section class="title" id="t{{.Index}}">
 <h3>Title {{.Index}} <small>{{.Source}} - {{clock .Duration}} - {{.Chapters}} ch - {{gb .Bytes}}{{with .Segments}} - segments {{.}}{{end}}</small></h3>
 <p class="status {{if eq .Status "ripped"}}ok{{else if eq (printf "%.5s" .Status) "FAIL:"}}fail{{end}}">{{.Status}}</p>
+{{with .Warn}}<p class="status warn"><b>WARNING:</b> the file is {{.}}. Look at its stills and preview, and its end, before filing it.</p>{{end}}
 {{range .Flags}}<p class="status warn"><b>WARNING:</b> {{.}}</p>{{end}}
 {{range .Pairs}}{{with .}}<p class="discdb">TheDiscDB: {{if .Type}}{{.Type}}{{else}}not named{{end}}{{with .Name}} - {{.}}{{end}}{{if .Episode}} (season {{.Season}}, episode {{.Episode}}){{end}}</p>{{end}}{{end}}
+{{with .Disc}}{{template "attrs" .}}{{end}}
+{{with .JoinedTo}}<p class="status"><b>Joined:</b> it goes on the end of {{.}}, into the one file. Choose its tracks here, the same ones as there.</p>{{end}}
 {{if eq .Status "ripped"}}
-{{if .Plan}}<table class="plan"><tbody>{{range .Plan.Keep}}<tr><td>keep</td><td>{{.Stream.Kind}}</td><td>{{.Stream.Lang}}</td><td>{{.Stream.Codec}}</td><td>{{.Why}}{{if .Default}} [default]{{end}}{{if .Forced}} [forced]{{end}}</td></tr>{{end}}
-{{range .Plan.Drop}}<tr class="drop"><td>drop</td><td>{{.Kind}}</td><td>{{.Lang}}</td><td>{{.Codec}}</td><td></td></tr>{{end}}</tbody></table>{{end}}
 {{if not $.Filed}}
 <div class="frames">{{$t := .}}{{range seq $.Frames}}<img loading="lazy" alt="frame {{.}} of title {{$t.Index}}" src="/job/{{$.Name}}/frame/{{$t.Index}}/{{.}}">{{end}}</div>
 <details><summary>Play 20 seconds</summary><video controls preload="none" width="640" src="/job/{{$.Name}}/clip/{{.Index}}"></video></details>
@@ -64,16 +65,21 @@
 <label>to <input type="number" min="0" max="999" name="last-{{.Index}}" value="{{if .Choice.Last}}{{.Choice.Last}}{{end}}" placeholder="-"></label>
 <label>name <input name="name-{{.Index}}" value="{{.Choice.Name}}" size="30" placeholder="from TMDB"></label>{{end}}
 </fieldset>
-{{if not $.Filed}}<details><summary>Choose other tracks{{if .Chosen}} (these are your choice){{end}}</summary>
-<table class="plan"><thead><tr><th>Keep</th><th>Default audio</th><th>Forced</th><th>Stream</th></tr></thead><tbody>{{$t := .}}
-{{range .Streams}}<tr><td><input type="checkbox" name="keep-{{$t.Index}}" value="{{.Index}}" {{if .Kept}}checked{{end}}></td>
-<td>{{if and (eq .Kind "Audio") (not .Core)}}<input type="radio" name="default-{{$t.Index}}" value="{{.Index}}" {{if .Default}}checked{{end}}>{{end}}</td>
-<td>{{if eq .Kind "Subtitles"}}<input type="checkbox" name="forced-{{$t.Index}}" value="{{.Index}}" {{if .Forced}}checked{{end}}>{{end}}</td>
-<td>{{.Index}}: {{.Kind}} {{.Lang}} {{.Codec}}{{if .Channels}} {{.Channels}} ch{{end}}{{with .Name}} - {{.}}{{end}}{{if .Core}} [core of the track before]{{end}}</td></tr>{{end}}
-</tbody></table>
-<button formaction="/job/{{$.Name}}/tracks/{{.Index}}" {{if $.State.Busy}}disabled{{end}}>Rip title {{.Index}} again with these tracks</button>
-<small>From the disc's backup: minutes for a DVD title, longer for a Blu-ray film.</small></details>{{end}}
-{{if .Rerip}}<button formaction="/job/{{$.Name}}/rerip/{{.Index}}" {{if $.State.Busy}}disabled{{end}}>Rip title {{.Index}} again with the original language as default</button>{{end}}
+{{if and .Joins (not $.Filed)}}{{$i := .Index}}<details class="parts" {{if .Choice.Parts}}open{{end}}><summary>In parts: join another title onto the end of this one</summary>
+<p>For a film over two discs, or an episode in two titles: this one is the first part. The file has this title's audio and subtitle marks.</p>
+{{range .Joins}}{{$sel := .Selected}}<p><label>Part {{.N}} <select name="part-{{$i}}"><option value="">none</option>{{range .Options}}<option value="{{.Value}}" {{if eq .Value $sel}}selected{{end}}>{{.Label}}</option>{{end}}</select></label></p>
+{{end}}</details>{{end}}
+{{with .TrackErr}}<p class="status fail"><b>FAIL:</b> {{.}} - this title can't be filed until it is put right.</p>{{end}}
+{{with .KeepAll}}<p>Tracks: {{.}}. It is filed with all of them.</p>{{end}}
+{{if .Tracks}}{{$i := .Index}}<details class="tracks" {{if .TrackErr}}open{{end}}><summary>Tracks: {{.Kept}} of {{len .Tracks}} kept{{if .Yours}}, <b>your choice</b>{{else}}, by the rule{{end}}</summary>
+<input type="hidden" name="tracks-{{$i}}" value="1">
+<table class="plan"><thead><tr><th>Keep</th><th>Default audio</th><th>Forced</th><th>Track</th><th></th><th>Language</th><th>Format</th><th>Why kept</th></tr></thead><tbody>
+{{range .Tracks}}<tr>
+<td><input type="checkbox" name="keep-{{$i}}" value="{{.Index}}" aria-label="keep track {{.Index}}" {{if .Keep}}checked{{end}}></td>
+<td>{{if .CanDefault}}<input type="radio" name="default-{{$i}}" value="{{.Index}}" aria-label="track {{.Index}} is the default audio" {{if .Default}}checked{{end}}>{{end}}</td>
+<td>{{if .CanForce}}<input type="checkbox" name="forced-{{$i}}" value="{{.Index}}" aria-label="track {{.Index}} is forced" {{if .Forced}}checked{{end}}>{{end}}</td>
+<td>{{.Index}}</td><td>{{.Kind}}</td><td>{{if .LangName}}{{.LangName}}{{else}}{{.Lang}}{{end}}</td><td>{{.Codec}}{{with .Channels}}, {{.}} channels{{end}}{{with .Name}} - {{.}}{{end}}{{range .Notes}} ({{.}}){{end}}</td><td>{{.Why}}</td></tr>
+{{end}}</tbody></table></details>{{end}}
 {{end}}
 </section>
 {{end}}

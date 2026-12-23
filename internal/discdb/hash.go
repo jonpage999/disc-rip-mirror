@@ -11,10 +11,6 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -59,35 +55,4 @@ func ContentHash(files []File) string {
 		h.Write(b[:])
 	}
 	return strings.ToUpper(hex.EncodeToString(h.Sum(nil)))
-}
-
-// HashBackup is the content hash of a disc's backup folder - MakeMKV's
-// decrypted backup keeps each file's size - from its VIDEO_TS or
-// BDMV/STREAM. An error when it has neither.
-func HashBackup(dir string) (string, error) {
-	var files []File
-	for _, sub := range []string{"VIDEO_TS", filepath.Join("BDMV", "STREAM")} {
-		entries, err := os.ReadDir(filepath.Join(dir, sub))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		for _, e := range entries {
-			if !e.Type().IsRegular() {
-				continue
-			}
-			info, err := e.Info()
-			if err != nil {
-				return "", err
-			}
-			files = append(files, File{Path: filepath.ToSlash(filepath.Join(sub, e.Name())), Size: info.Size()})
-		}
-	}
-	h := ContentHash(files)
-	if h == "" {
-		return "", fmt.Errorf("%s has no VIDEO_TS or BDMV/STREAM files", dir)
-	}
-	return h, nil
 }

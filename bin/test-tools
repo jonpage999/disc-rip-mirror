@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# bin/test-tools - the tests that need the real mkvmerge and ffmpeg (build tag
+# `tools`), run inside the page's own image, built from this checkout: what
+# the fakes in bin/test can't say. Minutes the first time, for the image.
+# Run after a change to how files are joined or cut. Needs bin/test's image
+# and caches: run that first.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+dev="localhost/disc-rip-dev:$(sha256sum "$repo/bin/test.Containerfile" | cut -c1-16)"
+page=localhost/disc-rip-tools-test
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+podman build -q -t "$page" --target page -f "$repo/Containerfile" "$repo" > /dev/null
+podman run --rm --log-driver none --network none -v "$repo:/src:ro" -v "$out:/out:Z" \
+  -v disc-rip-gomod:/go/pkg/mod -v disc-rip-gocache:/root/.cache -w /src \
+  -e GOTOOLCHAIN=local -e GOFLAGS=-mod=mod -e GOPROXY=off -e CGO_ENABLED=0 \
+  "$dev" sh -c 'go vet -tags tools ./internal/page && go test -tags tools -c -o /out/test ./internal/page'
+podman run --rm --timeout 300 --log-driver none --network none -v "$out:/t:ro,Z" -w /tmp \
+  --entrypoint /t/test "$page" -test.run RealTools -test.v

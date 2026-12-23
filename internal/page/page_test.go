@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +21,6 @@ import (
 	"disc-rip/internal/makemkv"
 	"disc-rip/internal/run"
 	"disc-rip/internal/tmdb"
-	"disc-rip/internal/tracks"
 )
 
 const jobName = "20261222-153000-A_FRENCH_FILM"
@@ -38,11 +39,13 @@ type scene struct {
 	filer    string         // the hand-off folder
 	refuse   map[int]string // a title the fake filer fails, and why
 	filerOff bool           // no filer running
+	cutFails bool           // mkvmerge fails part-way
+	joinedAs time.Duration  // the length of a joined file
 	mu       sync.Mutex
 }
 
-// aFilm is the French film's disc as MakeMKV read it, its film ripped
-// with the first track as the default (the disc set none) and its
+// aFilm is the French film's disc as MakeMKV read it, its film ripped with
+// every track (the disc set no default audio) and its
 // trailer skipped.
 func aFilm(t *testing.T, dir string) *job.Result {
 	f, err := os.Open("../makemkv/testdata/film-bluray.txt")
@@ -54,10 +57,9 @@ func aFilm(t *testing.T, dir string) *job.Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := tracks.Choose(d.Titles[0], tracks.NoHint)
 	file := filepath.Join(dir, "titles", "title00.mkv")
 	return &job.Result{Dir: dir, Disc: d, Titles: []job.Title{
-		{Index: 0, Duration: d.Titles[0].Duration, Status: "ripped", File: file, Plan: &plan},
+		{Index: 0, Duration: d.Titles[0].Duration, Status: "ripped", File: file},
 		{Index: 1, Duration: d.Titles[1].Duration, Status: "skipped: shorter than 2m0s"},
 	}}
 }
@@ -83,7 +85,7 @@ func newScene(t *testing.T, res func(dir string) *job.Result) *scene {
 	s.lib = Libraries{Movies: filepath.Join(root, "Movies"), TV: filepath.Join(root, "TV Shows")}
 	s.dir = filepath.Join(s.work, jobName)
 	r := res(s.dir)
-	for _, d := range []string{"backup/BDMV", "titles"} {
+	for _, d := range []string{"titles", "previews"} {
 		os.MkdirAll(filepath.Join(s.dir, d), 0o755)
 	}
 	for _, tt := range r.Titles {
@@ -165,12 +167,92 @@ func (s *scene) set(off bool, refuse map[int]string) {
 	s.mu.Unlock()
 }
 
-// on fakes ffmpeg: it writes the file named last.
+// theFilm is the film as MakeMKV wrote it, every stream of the title.
+var theFilm = []string{"video:und", "audio:fre:d", "audio:fre", "audio:eng", "audio:eng", "audio:ger",
+	"subtitles:eng", "subtitles:fre", "subtitles:eng", "subtitles:fre", "subtitles:ger"}
+
+func identified(dur time.Duration, specs []string) []byte {
+	var ts []string
+	for i, s := range specs {
+		p := strings.Split(s, ":")
+		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v,"tag_duration":"%02d:%02d:%02d.000000000"}}`,
+			i, p[0], p[1], strings.HasSuffix(s, ":d"), strings.HasSuffix(s, ":f"), int(dur.Hours()), int(dur.Minutes())%60, int(dur.Seconds())%60))
+	}
+	return []byte(fmt.Sprintf(`{"container":{"recognized":true,"properties":{"duration":%d}},"tracks":[%s]}`, dur, strings.Join(ts, ",")))
+}
+
+// merged is what mkvmerge would write from theFilm by its arguments.
+func merged(args []string) []string {
+	val := func(flag string) string {
+		for i, a := range args {
+			if a == flag {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	var out []string
+	for i, spec := range theFilm {
+		p := strings.Split(spec, ":")
+		id := strconv.Itoa(i)
+		flag := map[string]string{"video": "--video-tracks", "audio": "--audio-tracks", "subtitles": "--subtitle-tracks"}[p[0]]
+		if !slices.Contains(strings.Split(val(flag), ","), id) {
+			continue
+		}
+		s := p[0] + ":" + p[1]
+		for k, a := range args {
+			if a == "--default-track-flag" && args[k+1] == id+":1" {
+				s += ":d"
+			}
+			if a == "--forced-display-flag" && args[k+1] == id+":1" {
+				s += ":f"
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// warned is mkvmerge's exit status for a file written with warnings.
+type warned struct{}
+
+func (warned) Error() string { return "exit status 1" }
+func (warned) ExitCode() int { return 1 }
+
+// on fakes ffmpeg - it writes the file named last - and mkvmerge on the
+// film: what it writes is the list of tracks it was asked to keep.
 func (s *scene) on(line string) ([]byte, error, bool) {
 	if strings.HasPrefix(line, "ffmpeg ") {
 		f := strings.Fields(line)
 		os.WriteFile(f[len(f)-1], []byte("picture"), 0o644)
 		return nil, nil, true
+	}
+	const length = time.Hour + 52*time.Minute + 7*time.Second
+	f := strings.Fields(line)
+	switch {
+	case strings.HasPrefix(line, "mkvmerge -o ") && strings.Contains(line, " + "):
+		b, _ := os.ReadFile(f[slices.Index(f, "--no-chapters")+1])
+		os.WriteFile(f[2], b, 0o644)
+		return []byte("Warning: The codec's private data does not match\n"), warned{}, true
+	case strings.HasPrefix(line, "mkvmerge -o "):
+		s.mu.Lock()
+		broken := s.cutFails
+		s.mu.Unlock()
+		os.WriteFile(f[2], []byte(strings.Join(merged(f), " ")), 0o644)
+		if broken {
+			return nil, fmt.Errorf("no space left on device"), true
+		}
+		return nil, nil, true
+	case strings.HasPrefix(line, "mkvextract "):
+		return []byte("CHAPTER01=00:00:00.000\nCHAPTER01NAME=Chapter 01\nCHAPTER02=00:10:00.500\nCHAPTER02NAME=x\n"), nil, true
+	case strings.HasPrefix(line, "mkvmerge -J ") && strings.Contains(line, "/cut"):
+		b, _ := os.ReadFile(f[2])
+		return identified(length, strings.Fields(string(b))), nil, true
+	case strings.HasPrefix(line, "mkvmerge -J ") && strings.Contains(line, "/joined"):
+		b, _ := os.ReadFile(f[2])
+		return identified(s.joinedAs, strings.Fields(string(b))), nil, true
+	case strings.HasPrefix(line, "mkvmerge -J "):
+		return identified(length, theFilm), nil, true
 	}
 	return nil, nil, false
 }
@@ -238,7 +320,7 @@ func TestThePasswordAndOtherSitesForms(t *testing.T) {
 }
 
 // A film from the disc to the library: identified by hand, the longest
-// title suggested as the film, saved, reviewed and filed; the backup and
+// title suggested as the film, saved, reviewed and filed; the previews and
 // rips gone, the record kept, and filing twice refused.
 func TestAFilmFiled(t *testing.T) {
 	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
@@ -253,25 +335,26 @@ func TestAFilmFiled(t *testing.T) {
 	if !strings.Contains(body, "Un Film: Français (2001)") || !strings.Contains(body, `value="movie" checked`) || !strings.Contains(body, "<b>suggested</b>") {
 		t.Errorf("suggestion:\n%s", body)
 	}
-	if !strings.Contains(body, "the default audio: the first track [default]") || !strings.Contains(body, "/job/"+jobName+"/frame/0/5") {
+	if !strings.Contains(body, "the default audio: the first track") || !strings.Contains(body, "/job/"+jobName+"/frame/0/5") {
 		t.Errorf("plan or frames:\n%s", body)
 	}
 	s.post("/job/"+jobName+"/choose", url.Values{"use-0": {"movie"}, "next": {"review"}})
 	c, _ := LoadChoices(s.dir)
-	if c.Titles[0] != (TitleChoice{Use: UseMovie}) {
+	if !reflect.DeepEqual(c.Titles[0], TitleChoice{Use: UseMovie}) {
 		t.Errorf("saved %+v", c.Titles[0])
 	}
 	review := s.page("/job/" + jobName + "/review")
-	if !strings.Contains(review, "Un Film - Français (2001)/Un Film - Français (2001).mkv") || !strings.Contains(review, "File them") {
+	if !strings.Contains(review, "Audio fra (default)") || !strings.Contains(review, "Un Film - Français (2001)/Un Film - Français (2001).mkv") || !strings.Contains(review, "File them") {
 		t.Errorf("review:\n%s", review)
 	}
 	s.post("/job/"+jobName+"/file", url.Values{})
 	s.srv.Wait()
 	to := filepath.Join(s.lib.Movies, "Un Film - Français (2001)", "Un Film - Français (2001).mkv")
-	if b, err := os.ReadFile(to); err != nil || !strings.HasPrefix(string(b), "film ") {
+	const kept = "video:und audio:fre:d audio:fre audio:eng audio:eng subtitles:eng subtitles:eng:f subtitles:fre:f"
+	if b, err := os.ReadFile(to); err != nil || string(b) != kept {
 		t.Fatalf("filed file: %v %q", err, b)
 	}
-	for _, gone := range []string{"backup", "titles"} {
+	for _, gone := range []string{"previews", "titles"} {
 		if _, err := os.Stat(filepath.Join(s.dir, gone)); err == nil {
 			t.Errorf("%s is left", gone)
 		}
@@ -311,7 +394,7 @@ func TestPlanProblems(t *testing.T) {
 	os.MkdirAll(filepath.Dir(existing), 0o755)
 	os.WriteFile(existing, nil, 0o644)
 	files, p := Plan(res, c, s.lib)
-	want := []string{"titles 1 and 2 would both be", `title 3: it is marked "movie" on a series disc`, "title 4: TV Shows already has"}
+	want := []string{"titles 1 and 2 would both be", `title 3: it is marked "movie" on a series disc`, "title 4: the outbox already has TV Shows/"}
 	if len(p) != len(want) || len(files) != 1 || files[0].Index != 1 {
 		t.Fatalf("files %+v problems %q", files, p)
 	}
@@ -389,7 +472,7 @@ func TestASeriesFromTMDB(t *testing.T) {
 		5: {Use: UseSkip, Suggested: true},
 	}
 	for i, w := range want {
-		if c.Titles[i] != w {
+		if !reflect.DeepEqual(c.Titles[i], w) {
 			t.Errorf("title %d: %+v, want %+v", i, c.Titles[i], w)
 		}
 	}
@@ -418,10 +501,8 @@ func mustLoad(t *testing.T, dir string) *job.Result {
 	return res
 }
 
-// A decoy is flagged; a film whose default audio was only the first
-// track, once its original language is known to be another track's, is
-// flagged and offered a second rip, and the review refuses to file it.
-func TestFlagsAndRerip(t *testing.T) {
+// A decoy is flagged.
+func TestFlags(t *testing.T) {
 	s := newScene(t, aSeries)
 	res := mustLoad(t, s.dir)
 	res.Disc.Titles[2].Duration = res.Disc.Titles[1].Duration
@@ -430,36 +511,156 @@ func TestFlagsAndRerip(t *testing.T) {
 	if len(fl[1]) != 1 || !strings.Contains(fl[1][0], "the same length as title 2") || len(fl[2]) != 1 || len(fl[3]) != 0 {
 		t.Errorf("decoys %v", fl)
 	}
+}
 
-	f := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
-	fres := mustLoad(t, f.dir)
-	if NeedsRerip(fres, 0, "") || NeedsRerip(fres, 0, "fr") || NeedsRerip(fres, 1, "en") {
-		t.Error("a second rip offered where it changes nothing")
+func film(more url.Values) url.Values {
+	v := url.Values{"use-0": {"movie"}, "tracks-0": {"1"}}
+	for k, x := range more {
+		v[k] = x
 	}
-	if !NeedsRerip(fres, 0, "en") {
-		t.Fatal("no second rip offered for an English film whose first track is French")
+	return v
+}
+
+// The tracks of a title: the rule's until the operator picks others, its
+// default audio following the film's original language; a choice saved,
+// shown and written; one that can't be is said and never filed.
+func TestTheTracksChosen(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	job0 := "/job/" + jobName
+	plan := func() TrackChoice {
+		t.Helper()
+		c, _ := LoadChoices(s.dir)
+		res := mustLoad(t, s.dir)
+		p, why, err := TrackPlan(res, res.Titles[0], c)
+		if err != nil || p == nil {
+			t.Fatalf("plan %v %q %v", p, why, err)
+		}
+		return asChoice(*p)
 	}
-	f.post("/job/"+jobName+"/identify", url.Values{"kind": {"movie"}, "title": {"F"}, "year": {"2001"}, "original_language": {"en"}})
-	body := f.page("/job/" + jobName)
-	if !strings.Contains(body, "the film&#39;s original language (en) has another track") || !strings.Contains(body, "Rip title 0 again") {
-		t.Errorf("job page:\n%s", body)
+	if p := plan(); p.Default != 1 || len(p.Keep) != 8 {
+		t.Errorf("the rule: %+v", p)
 	}
-	f.post("/job/"+jobName+"/choose", url.Values{"use-0": {"movie"}})
-	if body := f.page("/job/" + jobName + "/review"); !strings.Contains(body, "rip it again on the disc&#39;s page first") || strings.Contains(body, "File them") {
-		t.Errorf("review:\n%s", body)
+	s.post(job0+"/identify", url.Values{"kind": {"movie"}, "title": {"F"}, "year": {"2001"}, "original_language": {"en"}})
+	rule := plan()
+	if rule.Default != 3 {
+		t.Errorf("an English film's default audio: %+v", rule)
 	}
-	// The second rip runs MakeMKV on the backup; the fake refuses it,
-	// which the page says, the first file kept.
-	f.post("/job/"+jobName+"/rerip/0", url.Values{})
-	f.srv.Wait()
-	if st := f.srv.stateOf(jobName); !strings.Contains(st.Err, "ripping title 0 again") {
-		t.Errorf("state %+v", st)
+	str := func(ns []int) (out []string) {
+		for _, n := range ns {
+			out = append(out, strconv.Itoa(n))
+		}
+		return
 	}
-	if !strings.Contains(strings.Join(f.fake.Calls, "\n"), "makemkvcon -r --cache=16 --minlength=0 mkv file:"+filepath.Join(f.dir, "backup")+" 0 ") {
-		t.Errorf("calls %q", f.fake.Calls)
+
+	// Saved as the rule has it: still the rule's.
+	s.post(job0+"/choose", film(url.Values{"keep-0": str(rule.Keep), "default-0": {"3"}, "forced-0": str(rule.Forced)}))
+	if c, _ := LoadChoices(s.dir); c.Titles[0].Tracks != nil {
+		t.Errorf("the rule's own tracks saved as a choice: %+v", c.Titles[0].Tracks)
 	}
-	if body := f.page("/job/" + jobName); !strings.Contains(body, "FAIL:</b> ripping title 0 again") {
-		t.Errorf("job page after:\n%s", body)
+	if body := s.page(job0); !strings.Contains(body, "of 11 kept, by the rule") {
+		t.Errorf("page:\n%s", body)
+	}
+
+	// German audio too, one English subtitle, marked forced.
+	want := TrackChoice{Keep: []int{0, 3, 5, 6}, Default: 5, Forced: []int{6}}
+	s.post(job0+"/choose", film(url.Values{"keep-0": str(want.Keep), "default-0": {"5"}, "forced-0": {"6"}}))
+	if p := plan(); !reflect.DeepEqual(p, want) {
+		t.Errorf("chosen %+v, want %+v", p, want)
+	}
+	if body := s.page(job0); !strings.Contains(body, "Tracks: 4 of 11 kept, <b>your choice</b>") {
+		t.Errorf("page:\n%s", body)
+	}
+	// A form without them (the drag script's, an old page) changes nothing.
+	s.post(job0+"/choose", url.Values{"use-0": {"movie"}})
+	if p := plan(); !reflect.DeepEqual(p, want) {
+		t.Errorf("lost: %+v", p)
+	}
+
+	// A write that fails: said, nothing filed, the rip there, no part file.
+	s.mu.Lock()
+	s.cutFails = true
+	s.mu.Unlock()
+	s.post(job0+"/file", url.Values{})
+	s.srv.Wait()
+	if body := s.page(job0 + "/review"); !strings.Contains(body, "no space left on device") || !strings.Contains(body, "File them") {
+		t.Errorf("after a failed cut:\n%s", body)
+	}
+	left, _ := filepath.Glob(filepath.Join(s.dir, "titles", "*"))
+	if len(left) != 1 || filepath.Base(left[0]) != "title00.mkv" {
+		t.Errorf("left %q", left)
+	}
+
+	// The filer refusing: the finished cut is used again, not made again.
+	s.mu.Lock()
+	s.cutFails, s.refuse = false, map[int]string{0: "permission denied"}
+	s.mu.Unlock()
+	s.post(job0+"/file", url.Values{})
+	s.srv.Wait()
+	s.set(false, nil)
+	s.post(job0+"/file", url.Values{})
+	s.srv.Wait()
+	cuts := 0
+	for _, c := range s.fake.Calls {
+		if strings.HasPrefix(c, "mkvmerge -o ") {
+			cuts++
+		}
+	}
+	if cuts != 2 {
+		t.Errorf("%d cuts, want the failed one and one more", cuts)
+	}
+	b, err := os.ReadFile(filepath.Join(s.lib.Movies, "F (2001)", "F (2001).mkv"))
+	if err != nil || string(b) != "video:und audio:eng audio:ger:d subtitles:eng:f" {
+		t.Errorf("filed %q %v", b, err)
+	}
+}
+
+// What a choice of tracks can't be, each said on the page and the review,
+// which offers no button.
+func TestTracksThatCantBe(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	job0 := "/job/" + jobName
+	s.post(job0+"/identify", url.Values{"kind": {"movie"}, "title": {"F"}, "year": {"2001"}})
+	for _, c := range []struct {
+		keep, def, forced []string
+		want              string
+	}{
+		{[]string{"0", "1"}, []string{"3"}, nil, "the default audio (track 3) isn"},
+		{[]string{"0", "1"}, nil, nil, "no default audio chosen"},
+		{[]string{"0", "1"}, []string{"0"}, nil, "track 0 can"},
+		{[]string{"0", "1", "2"}, []string{"2"}, nil, "track 2 can"},
+		{[]string{"0", "1"}, []string{"1"}, []string{"6"}, "track 6 is marked forced but isn"},
+		{[]string{"0"}, nil, nil, "no audio stream"},
+		{[]string{"1"}, []string{"1"}, nil, "no video stream"},
+	} {
+		s.post(job0+"/choose", film(url.Values{"keep-0": c.keep, "default-0": c.def, "forced-0": c.forced}))
+		if body := s.page(job0); !strings.Contains(body, c.want) || !strings.Contains(body, "can't be filed until") {
+			t.Errorf("%+v: the page doesn't say %q", c, c.want)
+		}
+		if body := s.page(job0 + "/review"); !strings.Contains(body, c.want) || strings.Contains(body, "File them") {
+			t.Errorf("%+v: the review doesn't say %q, or offers to file", c, c.want)
+		}
+	}
+}
+
+// A title already as the plan has it is filed as it is: a rename.
+func TestNothingToCut(t *testing.T) {
+	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
+	res := mustLoad(t, s.dir)
+	title := *discTitle(res, 0)
+	all := TrackChoice{Default: 1}
+	for _, x := range title.Streams {
+		all.Keep = append(all.Keep, x.Index)
+	}
+	p, err := ChosenPlan(title, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Filing{Index: 0, From: res.Titles[0].File, Tracks: &p, title: title}
+	if got, err := cut(context.Background(), s.fake, f, false, func(string) {}); err != nil || got != f.From {
+		t.Errorf("%q %v", got, err)
+	}
+	if len(s.fake.Calls) != 1 {
+		t.Errorf("calls %q", s.fake.Calls)
 	}
 }
 
@@ -528,7 +729,7 @@ func TestAFilingStoppedGoesOn(t *testing.T) {
 		t.Fatalf("%+v %q", plan, problems)
 	}
 	s.set(false, map[int]string{2: "permission denied"})
-	err := File(context.Background(), res, plan, s.srv.handoff(), s.srv.Now(), func(string, ...any) {})
+	err := File(context.Background(), s.fake, res, plan, s.srv.handoff(), s.srv.Now(), func(string) {}, func(string, ...any) {})
 	if err == nil || !strings.Contains(err.Error(), "filing title 2 as TV Shows/") || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("error %v", err)
 	}
@@ -547,12 +748,12 @@ func TestAFilingStoppedGoesOn(t *testing.T) {
 
 	s.set(false, nil)
 	// The moved title is carried on from the progress, not refused as
-	// one the library already has.
+	// one the outbox already has.
 	again, problems := Plan(res, c, s.lib)
 	if len(problems) > 0 || len(again) != 2 {
 		t.Fatalf("after the stop: %+v %q", again, problems)
 	}
-	if err := File(context.Background(), res, again, s.srv.handoff(), s.srv.Now(), func(string, ...any) {}); err != nil {
+	if err := File(context.Background(), s.fake, res, again, s.srv.handoff(), s.srv.Now(), func(string) {}, func(string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	f := LoadFiled(s.dir)
@@ -581,7 +782,7 @@ func TestTheFilerNotAnswering(t *testing.T) {
 	s.set(true, nil)
 	h := s.srv.handoff()
 	h.Timeout, h.Poll = 100*time.Millisecond, 10*time.Millisecond
-	err := File(context.Background(), res, plan, h, s.srv.Now(), func(string, ...any) {})
+	err := File(context.Background(), s.fake, res, plan, h, s.srv.Now(), func(string) {}, func(string, ...any) {})
 	if err == nil || !strings.Contains(err.Error(), "the filer hasn't answered in 100ms") || !strings.Contains(err.Error(), "file.path file.service") {
 		t.Fatalf("error %v", err)
 	}
@@ -595,7 +796,7 @@ func TestTheFilerNotAnswering(t *testing.T) {
 	// The filer runs later, the page not waiting: its answer is taken.
 	s.fileOnce()
 	var logged []string
-	if err := File(context.Background(), res, plan, h, s.srv.Now(), func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
+	if err := File(context.Background(), s.fake, res, plan, h, s.srv.Now(), func(string) {}, func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
 		t.Fatal(err)
 	}
 	if f := LoadFiled(s.dir); f == nil || len(f.Files) != 1 {
@@ -622,7 +823,7 @@ func TestAPlanStillWithTheFiler(t *testing.T) {
 	os.WriteFile(filepath.Join(s.filer, jobName+".plan"), b, 0o644)
 	go func() { time.Sleep(50 * time.Millisecond); s.set(false, nil) }()
 	var logged []string
-	if err := File(context.Background(), res, plan, h, s.srv.Now(), func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
+	if err := File(context.Background(), s.fake, res, plan, h, s.srv.Now(), func(string) {}, func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(strings.Join(logged, "|"), "an earlier plan is still with the filer") {
@@ -645,88 +846,24 @@ func TestAStopEndsTheWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
 	start := time.Now()
-	err := File(ctx, res, plan, s.srv.handoff(), s.srv.Now(), func(string, ...any) {})
+	err := File(ctx, s.fake, res, plan, s.srv.handoff(), s.srv.Now(), func(string) {}, func(string, ...any) {})
 	if err == nil || !strings.Contains(err.Error(), "stopped while the filer works") || time.Since(start) > 2*time.Second {
 		t.Errorf("error %v after %s", err, time.Since(start))
 	}
 }
 
-// A second rip cut short: the first file is put back.
-func TestRecoverPutsBackTheFirstRip(t *testing.T) {
+// A rip still being written, with no summary yet, is not listed and is
+// left alone when the page starts.
+func TestARipUnderWayLeftAlone(t *testing.T) {
 	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
-	first := filepath.Join(s.dir, "titles", "title00.mkv")
-	os.Rename(first, first+".old")
-	os.WriteFile(first, []byte("half"), 0o644)
-	os.MkdirAll(filepath.Join(s.dir, "raw"), 0o755)
-	Recover(s.work, func(string, ...any) {})
-	if b, _ := os.ReadFile(first); !strings.HasPrefix(string(b), "film ") {
-		t.Errorf("first file %q", b)
+	raw := filepath.Join(s.work, "20261223-160000-RIPPING", "raw", "C1_t00.mkv")
+	os.MkdirAll(filepath.Dir(raw), 0o755)
+	os.WriteFile(raw, []byte("half"), 0o644)
+	s.h = s.srv.Handler()
+	if body := s.page("/"); strings.Contains(body, "RIPPING") {
+		t.Errorf("index:\n%s", body)
 	}
-	if _, err := os.Stat(filepath.Join(s.dir, "raw")); err == nil {
-		t.Error("raw is left")
-	}
-}
-
-// The operator's own tracks: what may be chosen, and the page ripping the
-// title again with them.
-func TestChosenTracks(t *testing.T) {
-	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
-	title := mustLoad(t, s.dir).Disc.Titles[0]
-	var video, audio, core, sub = -1, -1, -1, -1
-	for _, st := range title.Streams {
-		switch {
-		case st.Kind == makemkv.Video && video < 0:
-			video = st.Index
-		case st.Kind == makemkv.Audio && st.Has(makemkv.FlagCoreAudio) && core < 0:
-			core = st.Index
-		case st.Kind == makemkv.Audio && !st.Has(makemkv.FlagCoreAudio) && audio < 0:
-			audio = st.Index
-		case st.Kind == makemkv.Subtitles && sub < 0:
-			sub = st.Index
-		}
-	}
-	keep := map[int]bool{video: true, audio: true, sub: true}
-	p, err := ChosenPlan(title, keep, audio, map[int]bool{sub: true})
-	if err != nil || len(p.Keep) != 3 || !p.Keep[1].Default || !p.Keep[2].Forced || p.Keep[0].Why != yourChoice {
-		t.Errorf("plan %+v %v", p, err)
-	}
-	for name, c := range map[string]struct {
-		keep   map[int]bool
-		def    int
-		forced map[int]bool
-		want   string
-	}{
-		"no default":       {keep, -1, nil, "no default audio"},
-		"default not kept": {map[int]bool{video: true, sub: true}, audio, nil, "isn't kept"},
-		"forced not kept":  {keep, audio, map[int]bool{999: true}, ""},
-		"forced audio":     {keep, audio, map[int]bool{audio: true}, "only subtitles are forced"},
-		"no video":         {map[int]bool{audio: true}, audio, nil, "no video"},
-	} {
-		_, err := ChosenPlan(title, c.keep, c.def, c.forced)
-		if c.want == "" {
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-	if core >= 0 {
-		k := map[int]bool{video: true, audio: true, core: true}
-		if _, err := ChosenPlan(title, k, core, nil); err == nil || !strings.Contains(err.Error(), "core") {
-			t.Errorf("a core as default: %v", err)
-		}
-	}
-	body := s.page("/job/" + jobName)
-	if !strings.Contains(body, "Choose other tracks") || !strings.Contains(body, `name="keep-0"`) {
-		t.Errorf("job page:\n%s", body)
-	}
-	form := url.Values{"keep-0": {fmt.Sprint(video), fmt.Sprint(audio)}, "default-0": {fmt.Sprint(audio)}}
-	s.post("/job/"+jobName+"/tracks/0", form)
-	s.srv.Wait()
-	if st := s.srv.stateOf(jobName); !strings.Contains(st.Err, "ripping title 0 again") {
-		t.Errorf("state %+v", st)
-	}
-	if w := s.do("POST", "/job/"+jobName+"/tracks/0", url.Values{"keep-0": {fmt.Sprint(audio)}}); w.Code != http.StatusBadRequest {
-		t.Errorf("a plan with no video: %d", w.Code)
+	if _, err := os.Stat(raw); err != nil {
+		t.Errorf("the rip's own file: %v", err)
 	}
 }

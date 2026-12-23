@@ -1,4 +1,4 @@
-// Package tracks decides which of a title's streams a rip keeps, by the
+// Package tracks suggests which of a title's streams to keep, by the
 // operator's rule (2026-12-22): the video; every English audio track,
 // commentary included; the disc's default audio track, always, kept as the
 // default; every English subtitle; and forced subtitles, in any language,
@@ -33,9 +33,9 @@ type Plan struct {
 // audio streams, -1 for none) and the film's original language (from
 // TMDB, ISO 639-1 or 639-2, "" for unknown).
 type Hint struct {
-	DiscRank     int
-	DiscWhere    string
-	OriginalLang string
+	DiscRank     int    `json:"disc_rank"`
+	DiscWhere    string `json:"disc_where,omitempty"`
+	OriginalLang string `json:"original_language,omitempty"`
 }
 
 // NoHint is a title with nothing known but its streams.
@@ -165,7 +165,7 @@ func Choose(t makemkv.Title, h Hint) Plan {
 }
 
 // Check says what makes a plan unfit to rip as it is: no video, or no
-// audio at all. A disc like that needs the page's own choice.
+// audio at all.
 func (p Plan) Check() error {
 	var video, audio bool
 	for _, c := range p.Keep {

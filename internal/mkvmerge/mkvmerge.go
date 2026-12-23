@@ -6,6 +6,7 @@ package mkvmerge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ type Track struct {
 		Language string `json:"language"`
 		Default  bool   `json:"default_track"`
 		Forced   bool   `json:"forced_track"`
+		// Duration is the track's own, HH:MM:SS.fraction, by the
+		// statistics whoever wrote the file left; "" without them.
+		Duration string `json:"tag_duration"`
 	} `json:"properties"`
 }
 
@@ -91,8 +95,123 @@ func Match(t makemkv.Title, f File) error {
 // Args is mkvmerge's command line writing out from in with only the
 // plan's tracks, marked. Track IDs are stream indexes (Match holds that).
 func Args(p tracks.Plan, in, out string) []string {
-	var video, audio, subs []string
+	return append(append([]string{"-o", out}, options(p)...), in)
+}
+
+// Input is one part of a joined file, already cut to the tracks it keeps.
+type Input struct {
+	Path   string
+	Tracks int
+	// Over is how far the file runs on past the end of its picture: a
+	// subtitle still showing, a longer audio track.
+	Over time.Duration
+}
+
+// JoinArgs is mkvmerge's command line writing the parts one after another
+// into out, a part's nth track going on after the nth of the part before,
+// the first part's marks the file's. mkvmerge starts a part where the
+// longest track of the one before ends, which holds the picture still for
+// as long as that ran over (8 seconds in a trial, 2026-12-23 (Wed)): each
+// part is moved back by that. The parts' chapters don't follow, so they are
+// left out for a file of them all (Chapters); "" for none.
+func JoinArgs(parts []Input, chapters, out string) []string {
 	args := []string{"-o", out}
+	if chapters != "" {
+		args = append(args, "--chapters", chapters)
+	}
+	var to []string
+	for i, p := range parts {
+		if i > 0 {
+			back := strconv.FormatInt(-parts[i-1].Over.Milliseconds(), 10)
+			for n := range p.Tracks {
+				args = append(args, "--sync", fmt.Sprintf("%d:%s", n, back))
+				to = append(to, fmt.Sprintf("%d:%d:%d:%d", i, n, i-1, n))
+			}
+		}
+		args = append(args, "--no-chapters")
+		if i > 0 {
+			args = append(args, "+")
+		}
+		args = append(args, p.Path)
+	}
+	return append(args, "--append-to", list(to))
+}
+
+// Chapters is where a file's chapters start.
+func Chapters(ctx context.Context, r run.Runner, path string) ([]time.Duration, error) {
+	out, err := r.Run(ctx, "mkvextract", path, "chapters", "--simple")
+	if err != nil {
+		return nil, err
+	}
+	var at []time.Duration
+	for _, line := range strings.Split(string(out), "\n") {
+		if key, val, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.HasPrefix(key, "CHAPTER") && !strings.HasSuffix(key, "NAME") {
+			d, err := clock(val)
+			if err != nil {
+				return nil, err
+			}
+			at = append(at, d)
+		}
+	}
+	return at, nil
+}
+
+// ChaptersFile is chapters starting at the times given, numbered, as
+// mkvmerge reads them.
+func ChaptersFile(at []time.Duration) string {
+	var b strings.Builder
+	for i, d := range at {
+		fmt.Fprintf(&b, "CHAPTER%02d=%02d:%02d:%02d.%03d\nCHAPTER%02dNAME=Chapter %d\n",
+			i+1, int(d.Hours()), int(d.Minutes())%60, int(d.Seconds())%60, d.Milliseconds()%1000, i+1, i+1)
+	}
+	return b.String()
+}
+
+// clock reads HH:MM:SS.fraction.
+func clock(s string) (time.Duration, error) {
+	var h, m int
+	var sec float64
+	if _, err := fmt.Sscanf(strings.ReplaceAll(s, ":", " "), "%d %d %f", &h, &m, &sec); err != nil {
+		return 0, fmt.Errorf("%q isn't a time", s)
+	}
+	return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(sec*float64(time.Second)), nil
+}
+
+// Write runs mkvmerge to write a file. Its exit status 1 is a file written
+// with warnings, which are returned: the caller checks the file.
+func Write(ctx context.Context, r run.Runner, args []string) (warnings []string, err error) {
+	out, err := r.Run(ctx, "mkvmerge", args...)
+	var exit interface{ ExitCode() int }
+	if err == nil || !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if w, ok := strings.CutPrefix(strings.TrimSpace(line), "Warning: "); ok {
+			warnings = append(warnings, w)
+		}
+	}
+	return warnings, nil
+}
+
+// Picture is how long a file's video track is by its own statistics, which
+// every file mkvmerge writes has.
+func (f File) Picture() (time.Duration, error) {
+	for _, t := range f.Tracks {
+		if t.Type != "video" {
+			continue
+		}
+		d, err := clock(t.Properties.Duration)
+		if err != nil {
+			return 0, fmt.Errorf("the picture's length: %w", err)
+		}
+		return d, nil
+	}
+	return 0, errors.New("no video track")
+}
+
+// options picks and marks a plan's tracks in the file named next.
+func options(p tracks.Plan) []string {
+	var video, audio, subs, args []string
 	for _, c := range p.Keep {
 		id := strconv.Itoa(c.Stream.Index)
 		switch c.Stream.Kind {
@@ -114,7 +233,7 @@ func Args(p tracks.Plan, in, out string) []string {
 	} else {
 		args = append(args, "--subtitle-tracks", list(subs))
 	}
-	return append(args, in)
+	return args
 }
 
 func flag(b bool) string {
@@ -155,4 +274,28 @@ func CheckLength(want time.Duration, f File) error {
 		return fmt.Errorf("%s long, the title %s", f.Duration().Round(time.Second), want)
 	}
 	return nil
+}
+
+// TrackLengths says each track's own length, for a file whose length is
+// odd: a subtitle shown past the end makes the file longer, not the film.
+func (f File) TrackLengths() string {
+	var out []string
+	for _, t := range f.Tracks {
+		if t.Properties.Duration != "" {
+			length, _, _ := strings.Cut(t.Properties.Duration, ".")
+			out = append(out, fmt.Sprintf("%d %s %s %s", t.ID, t.Type, t.Properties.Language, length))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// Already says whether a file is as the plan would write it: the same
+// tracks, marked the same. It can be filed as it is.
+func Already(p tracks.Plan, want time.Duration, f File) bool {
+	for _, tr := range f.Tracks {
+		if tr.Type == "subtitles" && tr.Properties.Default {
+			return false
+		}
+	}
+	return len(p.Drop) == 0 && Check(p, want, f) == nil
 }

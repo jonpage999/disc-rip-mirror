@@ -12,35 +12,8 @@ import (
 
 	"disc-rip/internal/job"
 	"disc-rip/internal/makemkv"
-	"disc-rip/internal/tracks"
+	"disc-rip/internal/run"
 )
-
-const firstTrack = "the default audio: the first track"
-
-// NeedsRerip says whether the job's title in slot i took its first audio
-// track as the default only because nothing better was known, and the
-// film's original language would now pick another.
-func NeedsRerip(res *job.Result, i int, lang string) bool {
-	t := res.Titles[i]
-	if lang == "" || t.Plan == nil || t.Status != "ripped" {
-		return false
-	}
-	var def *tracks.Choice
-	for k := range t.Plan.Keep {
-		if t.Plan.Keep[k].Default {
-			def = &t.Plan.Keep[k]
-		}
-	}
-	if def == nil || def.Why != firstTrack {
-		return false
-	}
-	title := discTitle(res, t.Index)
-	if title == nil {
-		return false
-	}
-	s, _, ok := tracks.Default(*title, tracks.Hint{DiscRank: -1, OriginalLang: lang})
-	return ok && s.Index != def.Stream.Index
-}
 
 func discTitle(res *job.Result, index int) *makemkv.Title {
 	for k := range res.Disc.Titles {
@@ -110,41 +83,21 @@ func (p progress) moved(index int) bool {
 	return false
 }
 
-// Recover tidies what a stop left part-way, in every job of the work
-// area: a title being ripped again given its first file back. Run at the
-// page's start. A filing needs nothing: the host's filer runs outside the
-// page, and a plan it hasn't answered is picked up by the next filing.
-func Recover(work string, log func(string, ...any)) {
-	entries, _ := os.ReadDir(work)
-	for _, e := range entries {
-		dir := filepath.Join(work, e.Name())
-		olds, _ := filepath.Glob(filepath.Join(dir, "titles", "*.mkv.old"))
-		for _, old := range olds {
-			first := old[:len(old)-len(".old")]
-			log("==> %s: a second rip was cut short - %s is put back", e.Name(), filepath.Base(first))
-			os.Remove(first)
-			os.Rename(old, first)
-		}
-		os.RemoveAll(filepath.Join(dir, "raw"))
-	}
-}
-
 // Handoff is how the page hands a filing to the host's filer: the work
-// area and the two libraries are separate mounts in the page's container,
-// so a move between them would be a copy (minutes for a Blu-ray film).
-// The filer - the service's own account, on the host, where the three
-// trees are one filesystem - renames each file instead, music-ingest's
-// way (operator, 2026-12-22 (Tue)). The page writes <job>.plan into Dir;
+// area and the outbox are separate mounts in the page's container, so a
+// move between them would be a copy (minutes for a Blu-ray film). The
+// filer - the service's own account, on the host, where the two trees are
+// one filesystem - renames each file instead. The page writes <job>.plan into Dir;
 // the filer answers with <job>.done and removes the plan.
 type Handoff struct {
 	Dir     string        // the folder the filer watches
 	Work    string        // the work area, as the page sees it
-	Lib     Libraries     // the libraries, as the page sees them
+	Lib     Libraries     // the outbox's two folders, as the page sees them
 	Timeout time.Duration // how long to wait for the filer's answer
 	Poll    time.Duration // how often to look for it
 }
 
-// treeKey is a library as the plan names it.
+// treeKey is a library's folder in the outbox, as the plan names it.
 func treeKey(tree string) (string, error) {
 	switch tree {
 	case "Movies":
@@ -156,7 +109,7 @@ func treeKey(tree string) (string, error) {
 }
 
 // planLines is the plan the filer reads, one file a line:
-// <index> TAB <path in the work area> TAB <movies|tv> TAB <path in that library>.
+// <index> TAB <path in the work area> TAB <movies|tv> TAB <path beneath that folder>.
 func (h Handoff) planLines(job string, fs []Filing) ([]byte, error) {
 	var b strings.Builder
 	for _, f := range fs {
@@ -215,13 +168,13 @@ func readAnswer(path string) (answer, error) {
 	return a, nil
 }
 
-// File hands each planned file not yet moved to the host's filer, which
-// renames it into its library - never over a file that is there - then
-// records what was filed and removes the job's backup, rips and previews,
+// File cuts each planned file not yet moved to its chosen tracks, then hands
+// them to the host's filer, which renames each into the outbox - never over a file that is there - then
+// records what was filed and removes what is left of the job (its rips and previews),
 // keeping only its summary, choices and record. A failure stops at that
 // file: the files moved before it stay filed, and the next filing goes on
 // from there.
-func File(ctx context.Context, res *job.Result, plan []Filing, h Handoff, now time.Time, log func(string, ...any)) error {
+func File(ctx context.Context, r run.Runner, res *job.Result, plan []Filing, h Handoff, now time.Time, say func(string), log func(string, ...any)) error {
 	prog := loadProgress(res.Dir)
 	name := filepath.Base(res.Dir)
 	planFile := filepath.Join(h.Dir, name+".plan")
@@ -270,6 +223,19 @@ func File(ctx context.Context, res *job.Result, plan []Filing, h Handoff, now ti
 		if _, err := os.Stat(planFile); err == nil {
 			log("==> an earlier plan is still with the filer - waiting for its answer")
 		} else {
+			for i, f := range pending {
+				from, notes, err := ready(ctx, r, f, func(what string) {
+					log("==> %s", what)
+					say(fmt.Sprintf("filing: %s (file %d of %d)", what, i+1, len(pending)))
+				})
+				if err != nil {
+					return fmt.Errorf("title %d's tracks: %w", f.Index, err)
+				}
+				pending[i].From = from
+				f.Notes = notes
+				byIndex[f.Index] = f
+			}
+			say("filing: moving the files")
 			b, err := h.planLines(name, pending)
 			if err != nil {
 				return err
@@ -299,21 +265,34 @@ func File(ctx context.Context, res *job.Result, plan []Filing, h Handoff, now ti
 			}
 		}
 	}
-	b, err := json.MarshalIndent(Filed{At: now.UTC(), Files: prog.Done}, "", "  ")
-	if err != nil {
+	// The other discs' first: filing again, after a stop here, does them.
+	if err := partsFiled(res, prog.Done, now, log); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filedPath(res.Dir), append(b, '\n'), 0o644); err != nil {
+	if err := recordFiled(res.Dir, prog.Done, now); err != nil {
 		return err
 	}
 	os.Remove(progressPath(res.Dir))
-	for _, d := range []string{"backup", "titles", "previews", "raw"} {
-		log("==> removing the job's %s", d)
-		if err := os.RemoveAll(filepath.Join(res.Dir, d)); err != nil {
-			log("WARNING: couldn't remove %s: %v", filepath.Join(res.Dir, d), err)
+	removeRips(res.Dir, log)
+	return nil
+}
+
+func recordFiled(dir string, files []Filing, now time.Time) error {
+	b, err := json.MarshalIndent(Filed{At: now.UTC(), Files: files}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filedPath(dir), append(b, '\n'), 0o644)
+}
+
+// removeRips removes what is left of a filed job's titles.
+func removeRips(dir string, log func(string, ...any)) {
+	for _, d := range []string{"titles", "previews", "raw"} {
+		log("==> removing %s's %s", filepath.Base(dir), d)
+		if err := os.RemoveAll(filepath.Join(dir, d)); err != nil {
+			log("WARNING: couldn't remove %s: %v", filepath.Join(dir, d), err)
 		}
 	}
-	return nil
 }
 
 // wait waits for the filer's answer: its <job>.done, the plan gone.
@@ -329,7 +308,7 @@ func (h Handoff) wait(ctx context.Context, planFile, doneFile string) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the filer hasn't answered in %s - nothing is lost: it files the plan when it runs, and filing again picks up its answer. Check: sudo systemctl --user -M video-rip@ status file.path file.service", h.Timeout)
+			return fmt.Errorf("the filer hasn't answered in %s - nothing is lost: it files the plan when it runs, and filing again picks up its answer. Check: sudo systemctl --user -M video-import@ status file.path file.service", h.Timeout)
 		}
 		select {
 		case <-ctx.Done():

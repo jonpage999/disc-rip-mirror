@@ -1,12 +1,14 @@
 # disc-rip
 
-DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-rebuild's
-`docs/proposals/video-rip.md`.
+DVDs and Blu-rays ripped, organised and named for the Movies and TV Shows libraries. The
+designs are server-rebuild's `docs/proposals/video-rip.md` and
+`docs/proposals/video-three-services.md`: `run` is video-rip's, `page` and `thediscdb`
+are video-import's; moving files into the libraries is video-ingest's, with no code here.
 
 ## What it does today
 
 - `internal/makemkv` reads `makemkvcon -r info`: the disc, its titles and their streams.
-- `internal/tracks` chooses each title's streams by the operator's rule: the video; every
+- `internal/tracks` suggests which of each title's streams to keep, by the operator's rule: the video; every
   English audio track, commentary included; the disc's default audio track (its first),
   always, kept as the default; every English subtitle; forced subtitles in English and in the
   default audio's language, kept as forced. An HD track's core (AC3 or DTS) goes with it, so a player that can't
@@ -23,63 +25,95 @@ DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-r
   `TV Shows/<Show> (<Year>)/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv`, a
   colon as ` - `, Windows' forbidden characters dropped.
 
-- `disc-rip run` (`internal/job`) rips a disc: every title, however short, none skipped. A
-  DVD's come straight from the disc in one MakeMKV run, with no backup; a Blu-ray's from a
-  folder backup, not yet tried on a real one. Each is cut to the track rule; one it can't be
-  applied to (a clip with no audio) keeps every track, and says so. From a DVD's disc its
-  own default-audio command isn't read, so the original language or the first track is
-  used, and TheDiscDB can't be asked, which needs the disc's files.
+- `disc-rip run` (`internal/job`) rips a disc in two halves (operator, 2026-12-23 (Wed)).
+  It reads MakeMKV's title list and, with 7-Zip, the disc's file list (the content hash)
+  and its navigation files (the default audio); not yet tried on a real disc. It leaves
+  them in the job's folder as `disc.json` and waits for `picks.json`, looking every two
+  seconds. Then it rips the titles picked, straight from the disc, no copy of the whole
+  made: one MakeMKV run for every title, else one run each, as MakeMKV takes one or all.
+  `progress.json` says how far it is, its time renewed every 10 seconds. Each title keeps
+  every track on the disc: which to drop is chosen on the page. `--all` asks nothing;
+  `--armed F` lets a waiting disc go once F is gone; `--event F` is told when a disc
+  starts and stops waiting. A folder a dead rip left is removed by the next.
 
 ## The page
 
-`disc-rip page --work W --movies M --tv T` is where a ripped disc is chosen and filed
-(`internal/page`). Behind its own login form - never HTTP basic auth (operator,
+`disc-rip page --work W --outbox O --filer F` is where a ripped disc is organised and
+filed into the outbox (`internal/page`), under `O/Movies` and `O/TV Shows` by the names it
+will have in the libraries. It never sees the libraries. Behind its own login form - never HTTP basic auth (operator,
 2026-12-23 (Wed)): the password (`PAGE_PASSWORD`; it never runs without one) gives a
 session cookie (HttpOnly, Secure, SameSite=Strict) good for 30 days, signed with a key
 derived from the password, so it outlives the page's idle stop and a new password ends
 every session; a wrong password waits a second, one try at a time; "Log out" on every
 page ends it. A form posted from another site is refused, the login's included.
 
-- The front page lists the work area's discs, each with a status word: `waiting for a
-  choice`, `busy: ...`, `filed`, `nothing ripped`.
-- A disc's page: what it is - found on TMDB (`TMDB_TOKEN`, TMDB's API read access
+- The front page lists the work area's discs, each with a status word: `waiting for you to
+  pick its titles`, `ripping title N, i of n`, `waiting for a choice`, `busy: ...`, `filed`, `nothing ripped`,
+  `joined onto <disc>, to be filed with it`; and above them, a disc being read now, for
+  how long and how far by MakeMKV's own count (`reading.json`, `internal/job/reading.go`):
+  its titles aren't known until that ends, minutes in. It refreshes itself.
+- **Picking** (`pick.go`): a disc `run` is waiting on shows every title with its length,
+  size, tracks and everything MakeMKV says of it; the film or episodes TheDiscDB names are
+  ticked; a Blu-ray's versions of one film (lengths within a tenth, at least half their
+  pieces shared) are put together, with the pieces each alone plays. The picks are
+  written once. A rip not heard from for two minutes is said to have stopped, and can be
+  forgotten.
+- A disc's page once ripped: what it is - found on TMDB (`TMDB_TOKEN`, TMDB's API read access
   token, sent as a header) or typed in - then one section per title with its source,
-  length, chapters, size, segments, status and track plan, six stills and a 20-second
+  length, chapters, size, segments and status, six stills and a 20-second
   clip (made by ffmpeg when first asked for, one at a time, kept until filing).
 - Each title is used as the film, an episode (season, number, a last number for two in
   one file, its name - TMDB's when left blank) or skipped. The page suggests, marked
   `suggested` until saved: for a film the longest title; for a series the titles within
   a fifth of the commonest length, numbered on from the operator's last.
+- **Tracks**: each title lists every track on the disc, ticked as the rule has it (its
+  default audio following the film's original language once that is known). Tick others,
+  pick the default audio, mark forced subtitles; saved as it was, a title goes on
+  following the rule. A choice needs a video track, an audio track and a kept default
+  (never an HD track's core), or it can't be filed. Filing then writes the title again
+  with `mkvmerge`, those tracks alone, checked after, and files that; one with nothing to
+  change is filed as it is. The rip itself stays until the whole disc is filed.
+- **Parts** (`join.go`): a film over two discs, or an episode in two titles, is one file.
+  On the first part's page, "In parts" picks the title that goes on its end, from any disc
+  not yet filed, and then the next. Each part keeps the tracks chosen on its own disc's
+  page, and those have to line up - as many, each the same kind, language, format and
+  channels, in order - or the review names the first difference and nothing is filed.
+  Filing cuts each part to its tracks, then appends them with `mkvmerge`, nothing
+  re-encoded. A part that runs on past its picture (a late subtitle, longer sound) would
+  hold the picture still at the join: the next is moved back by that much. The chapters
+  are written again to match, and the joined picture must be as long as the parts'
+  together. The review then says where each part starts, to play the file over, and
+  anything `mkvmerge` warned of. The first part gives the file its name and marks.
+  A disc that was only a part needs no identifying and is closed with the first; one with
+  other titles ripped stays for them, and can't be filed before the first part's.
+- **A finished rip is never deleted but by filing** (Titanic's first disc was, over a
+  length 32 seconds from the disc's list, 2026-12-23 (Wed)): a file longer or shorter than
+  listed is kept with a WARNING giving each track's own length; one that can't be read is
+  kept, its title a FAIL; a rip that stops part-way keeps the titles it had finished
+  (`partial.json`), as does forgetting it. Filing removes what the review says it will.
 - Flagged, as WARNING lines: a title the same length as another with its segments in
-  another order (a decoy, or another cut); a title whose default audio is only its first
-  track (the disc set none) where the film's original language now picks another - with
-  a button that rips it again from the backup.
+  another order (a decoy, or another cut).
 - **Episode order by dragging** (`static/order.js`, a series disc): a title dropped on
   another moves there, and the episodes are numbered again in the page's order from the
   lowest, within each season; a renumbered episode's name is cleared, so saving fills
   TMDB's in again. The numbers can always be typed instead.
-- **Other tracks** (the operator, 2026-12-22: a way to pick other tracks than the
-  rule's): each title lists every stream on the disc, ticked as its plan has it; tick
-  others, pick the default audio and the forced subtitles, and the title is ripped again
-  from the backup with them. The default must be a kept audio track (never an HD track's
-  split core), and a plan needs a video and an audio track.
-- **A stop part-way** (a deploy or a reboot gives the page 60 seconds): the next start
-  puts back the first file of a title being ripped again. A filing needs nothing: the
-  host's filer runs outside the page, and the next filing takes its answer.
+- A rip still being written has no summary yet: it is listed with how far it is -
+  the title, for how long, and MakeMKV's step and percentage (`rip.log`, its `--progress`
+  file) - and can't be organised.
 - The review lists every file filing will write, with its final name, and what stops it
-  (nothing identified, a name the library has - never overwritten - two titles to one
-  name, two titles as the film, a title still owed its second rip). Filing hands the
+  (nothing identified, a name the outbox has - never overwritten - two titles to one
+  name, two titles as the film). Filing hands the
   files to **the host's filer** (operator, 2026-12-22 (Tue): music-ingest's way): the
-  page's work area and libraries are separate mounts, so a move there would be a copy -
+  page's work area and outbox are separate mounts, so a move there would be a copy -
   minutes for a Blu-ray film. `page --filer F` names a folder the filer watches; the
   page writes `<job>.plan` there, one file a line (`<title> TAB <path in the work area>
-  TAB movies|tv TAB <path in that library>`, nothing outside the job's own folder), and
+  TAB movies|tv TAB <path beneath that folder>`, nothing outside the job's own folder), and
   waits up to 2 minutes for `<job>.done` (`ok TAB <title>`, or `fail TAB <title> TAB
   <why>` at the first it can't move). The filer - the service's own account, on the
-  host, where the three are one filesystem - renames each file, never over one there.
+  host, where the two are one filesystem - renames each file, never over one there.
   What moved is kept in `filing.json`, so filing again goes on from the next file; an
   answer the page didn't wait for is taken by the next filing. Once every file is in,
-  filing records them in `filed.json` and removes the backup, rips and previews.
+  filing records them in `filed.json` and removes what is left of the disc.
 
 ## TheDiscDB
 
@@ -94,8 +128,8 @@ MIT).
   tenth of the files unreadable, no disc, under half the last index's discs - keeps the
   last index and writes `D/warning`; so does a refresh past its own 10-minute deadline (`RefreshConfig.Timeout`; a hung fetch is killed). It exits 0 all the same.
 - The content hash: MD5 over the sizes of a Blu-ray's `BDMV/STREAM/*.m2ts` or a DVD's
-  `VIDEO_TS` VOB/IFO/BUP files, sorted by name, each as 8 little-endian bytes - from the
-  job's backup folder. Tested against two real discs' file lists.
+  `VIDEO_TS` VOB/IFO/BUP files, sorted by name, each as 8 little-endian bytes - read
+  from the disc by `run`. Tested against two real discs' file lists.
 - The page (`--thediscdb D`): a disc whose hash is in the index is offered with a
   **Use** button - the film or series, and each title paired (source file and segment
   map, else length and size) as the film, an episode or skipped, marked `matched`. The
@@ -116,13 +150,13 @@ own (the operator, 2026-12-22).
 
 ## Tests
 
-`bin/test` - podman only.
+`bin/test` - podman only. `bin/test-tools` joins made-up DVD video with the real
+`mkvmerge` and `ffmpeg`, in the page's image: run it after a change to cutting or joining.
 
 ## The image
 
-`Containerfile` builds video-rip's image: MakeMKV 2.1 (makemkv-oss 2.1.1 from source,
-makemkv-bin 2.1.0's `makemkvcon`, each tarball checked by SHA-256), mkvmerge, eject and
-disc-rip, on Debian trixie (MakeMKV's binary needs glibc). Built 2026-12-22 (Tue):
-306 MB, `makemkvcon` 2.1.0 and `mkvmerge` v92.0 run in it. Building it accepts MakeMKV's
-EULA; the operator holds a purchased licence, and the key comes from the service's
-secrets at run time.
+`Containerfile` builds two, on Debian trixie. The default is video-rip's: MakeMKV 2.1
+(makemkv-oss 2.1.1 from source, makemkv-bin 2.1.0's `makemkvcon`, each tarball checked by
+SHA-256), mkvmerge and disc-rip. `--target page` is video-import's: ffmpeg,
+mkvmerge, git and disc-rip, no MakeMKV. Building the first accepts MakeMKV's EULA; the operator holds a
+purchased licence, and the key comes from the service's secrets at run time.

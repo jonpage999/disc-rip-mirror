@@ -497,3 +497,28 @@ func TestAReadingThatEnds(t *testing.T) {
 		t.Error("a dead one is still said")
 	}
 }
+
+// A long rip goes on being heard from, by a file written anew: once the
+// inbox's owner has taken the old one, its time can't be set.
+func TestARipKeepsBeating(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "progress.json")
+	Config{}.progress(&Result{Dir: dir}, Progress{Title: 3, N: 1, Of: 2})
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := keepBeating(dir, time.Millisecond)
+	defer stop()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if now, err := os.Stat(path); err == nil && !os.SameFile(before, now) && now.ModTime().After(before.ModTime()) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("progress.json isn't written again")
+		}
+	}
+	if p, _ := LoadProgress(dir); p != (Progress{Title: 3, N: 1, Of: 2}) {
+		t.Errorf("changed to %+v", p)
+	}
+}

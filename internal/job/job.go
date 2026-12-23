@@ -159,7 +159,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 		}
 	}()
 	c.progress(res, Progress{Waiting: !c.All, Title: -1})
-	defer keepBeating(res.Dir)()
+	defer keepBeating(res.Dir, beat)()
 	if err := writeJSON(filepath.Join(res.Dir, discFile), res); err != nil {
 		return nil, err
 	}

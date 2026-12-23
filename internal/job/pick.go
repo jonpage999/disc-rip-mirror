@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -167,14 +168,30 @@ func (c Config) event(line string) {
 	}
 }
 
+// progressMu keeps a beat from putting back what progress has just replaced.
+var progressMu sync.Mutex
+
 func (c Config) progress(res *Result, p Progress) {
+	progressMu.Lock()
+	defer progressMu.Unlock()
 	if err := writeJSON(filepath.Join(res.Dir, progressFile), p); err != nil {
 		c.logf("WARNING: the page can't be told how far this is: %v", err)
 	}
 }
 
-// keepBeating renews progress.json's time until stopped.
-func keepBeating(dir string) (stop func()) {
+// keepBeating renews progress.json until stopped, writing it again rather
+// than setting its time: on the box the inbox's owner takes each file over
+// as it arrives, and only a file's owner may set its time (the page said a
+// rip was dead two minutes into Titanic, 2026-12-23 (Wed)).
+func keepBeating(dir string, every time.Duration) (stop func()) {
+	path := filepath.Join(dir, progressFile)
+	renew := func() {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		if b, err := os.ReadFile(path); err == nil {
+			writeJSON(path, json.RawMessage(b))
+		}
+	}
 	done, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -182,9 +199,8 @@ func keepBeating(dir string) (stop func()) {
 			select {
 			case <-done:
 				return
-			case <-time.After(beat):
-				now := time.Now()
-				os.Chtimes(filepath.Join(dir, progressFile), now, now)
+			case <-time.After(every):
+				renew()
 			}
 		}
 	}()

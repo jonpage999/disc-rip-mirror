@@ -2,7 +2,6 @@ package page
 
 import (
 	"context"
-	"crypto/subtle"
 	"embed"
 	"fmt"
 	"html/template"
@@ -54,18 +53,21 @@ type Server struct {
 	TMDB      *tmdb.Client // nil: no search, the title typed in
 	Runner    run.Runner
 	Password  string
-	Rip       job.Config // for a title ripped again: its Log
-	Now       func() time.Time
-	Log       io.Writer
+	// LoginDelay is how long a wrong password waits; a second when unset.
+	LoginDelay time.Duration
+	Rip        job.Config // for a title ripped again: its Log
+	Now        func() time.Time
+	Log        io.Writer
 	// DiscDB is the folder of TheDiscDB's copy (discdb.Refresh's): ""
 	// for a page without it.
 	DiscDB string
 
-	disc  discCopy
-	prev  previews
-	mu    sync.Mutex
-	state map[string]*jobState
-	wg    sync.WaitGroup
+	disc    discCopy
+	loginMu sync.Mutex
+	prev    previews
+	mu      sync.Mutex
+	state   map[string]*jobState
+	wg      sync.WaitGroup
 }
 
 // jobState is work running for a job, and how the last one ended.
@@ -96,6 +98,9 @@ func (s *Server) Handler() http.Handler {
 	s.state = map[string]*jobState{}
 	m := http.NewServeMux()
 	m.Handle("GET /static/", http.FileServerFS(files))
+	m.HandleFunc("GET /login", s.loginPage)
+	m.HandleFunc("POST /login", s.login)
+	m.HandleFunc("POST /logout", s.logout)
 	m.HandleFunc("GET /{$}", s.index)
 	m.HandleFunc("GET /job/{name}", s.jobPage)
 	m.HandleFunc("POST /job/{name}/identify", s.identify)
@@ -113,16 +118,10 @@ func (s *Server) Handler() http.Handler {
 // Wait waits for work started in the background (tests).
 func (s *Server) Wait() { s.wg.Wait() }
 
-// guard asks for the password (any user name) and refuses a form posted
-// from another site, which a browser would send with the saved password.
+// guard refuses a form posted from another site, then sends anyone not
+// logged in to the login form - the stylesheet and the form itself excepted.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, pw, ok := r.BasicAuth()
-		if !ok || subtle.ConstantTimeCompare([]byte(pw), []byte(s.Password)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="disc-rip", charset="UTF-8"`)
-			http.Error(w, "the page's password, please", http.StatusUnauthorized)
-			return
-		}
 		if r.Method == http.MethodPost {
 			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 				http.Error(w, "refused: a form from another site", http.StatusForbidden)
@@ -137,6 +136,16 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self'; media-src 'self'; style-src 'self'")
+		w.Header().Set("Cache-Control", "no-store")
+		public := r.URL.Path == "/login" || (r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/static/"))
+		if !public && !s.loggedIn(r) {
+			if r.Method == http.MethodGet {
+				http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+				return
+			}
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }

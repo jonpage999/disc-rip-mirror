@@ -20,3 +20,6 @@ fieldset { border: 1px solid #ddd; }
 label { margin-right: .8em; white-space: nowrap; }
 small { color: #555; font-weight: normal; }
 ul.found form { margin: .3em 0; }
+header { display: flex; justify-content: space-between; align-items: center; }
+header form.logout { margin: 0; }
+form.login label { display: block; margin: .5em 0; }

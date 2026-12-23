@@ -96,7 +96,7 @@ func newScene(t *testing.T, res func(dir string) *job.Result) *scene {
 	s.fake = &run.Fake{On: s.on}
 	s.filer = filepath.Join(t.TempDir(), "filer")
 	os.MkdirAll(s.filer, 0o755)
-	s.srv = &Server{Work: s.work, Lib: s.lib, Filer: s.filer, FilerWait: 5 * time.Second, Runner: s.fake, Password: "pw",
+	s.srv = &Server{Work: s.work, Lib: s.lib, Filer: s.filer, FilerWait: 5 * time.Second, Runner: s.fake, Password: "pw", LoginDelay: time.Millisecond,
 		Now: func() time.Time { return time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC) }}
 	s.h = s.srv.Handler()
 	stop := make(chan struct{})
@@ -187,7 +187,7 @@ func (s *scene) do(method, path string, form url.Values, hdr ...string) *httptes
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	req.SetBasicAuth("", "pw")
+	req.AddCookie(s.srv.newSession())
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
@@ -216,17 +216,6 @@ func (s *scene) post(path string, form url.Values) *httptest.ResponseRecorder {
 
 func TestThePasswordAndOtherSitesForms(t *testing.T) {
 	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
-	for _, pw := range []string{"", "wrong"} {
-		req := httptest.NewRequest("GET", "/", nil)
-		if pw != "" {
-			req.SetBasicAuth("x", pw)
-		}
-		w := httptest.NewRecorder()
-		s.h.ServeHTTP(w, req)
-		if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
-			t.Errorf("password %q: %d", pw, w.Code)
-		}
-	}
 	form := url.Values{"kind": {"movie"}, "title": {"X"}, "year": {"2001"}}
 	if w := s.do("POST", "/job/"+jobName+"/identify", form, "Sec-Fetch-Site", "cross-site"); w.Code != http.StatusForbidden {
 		t.Errorf("a cross-site form: %d", w.Code)

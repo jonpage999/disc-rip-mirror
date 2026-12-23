@@ -26,8 +26,12 @@ DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-r
 ## The page
 
 `disc-rip page --work W --movies M --tv T` is where a ripped disc is chosen and filed
-(`internal/page`). Behind a password (`PAGE_PASSWORD`, any user name; it never runs
-without one), and a form posted from another site is refused.
+(`internal/page`). Behind its own login form - never HTTP basic auth (operator,
+2026-12-23 (Wed)): the password (`PAGE_PASSWORD`; it never runs without one) gives a
+session cookie (HttpOnly, Secure, SameSite=Strict) good for 30 days, signed with a key
+derived from the password, so it outlives the page's idle stop and a new password ends
+every session; a wrong password waits a second, one try at a time; "Log out" on every
+page ends it. A form posted from another site is refused, the login's included.
 
 - The front page lists the work area's discs, each with a status word: `waiting for a
   choice`, `busy: ...`, `filed`, `nothing ripped`.

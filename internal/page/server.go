@@ -19,6 +19,7 @@ import (
 
 	"disc-rip/internal/discdb"
 	"disc-rip/internal/job"
+	"disc-rip/internal/makemkv"
 	"disc-rip/internal/run"
 	"disc-rip/internal/tmdb"
 )
@@ -36,10 +37,8 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 		}
 		return s
 	},
-	"clock": func(d time.Duration) string {
-		d = d.Round(time.Second)
-		return fmt.Sprintf("%d:%02d:%02d", int(d.Hours()), int(d.Minutes())%60, int(d.Seconds())%60)
-	},
+	"clock":   clock,
+	"streams": streamSummary,
 }).ParseFS(files, "templates/*.html"))
 
 // Server is the page.
@@ -101,6 +100,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /logout", s.logout)
 	m.HandleFunc("GET /{$}", s.index)
 	m.HandleFunc("GET /job/{name}", s.jobPage)
+	m.HandleFunc("POST /job/{name}/pick", s.pick)
+	m.HandleFunc("POST /job/{name}/forget", s.forget)
 	m.HandleFunc("POST /job/{name}/identify", s.identify)
 	m.HandleFunc("POST /job/{name}/choose", s.choose)
 	m.HandleFunc("POST /job/{name}/thediscdb", s.useMatch)
@@ -244,6 +245,9 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 		dir := filepath.Join(s.Work, e.Name())
 		res, err := job.Load(dir)
 		if err != nil {
+			if l, err := job.LoadListed(dir); err == nil {
+				rows = append(rows, jobRow{Name: e.Name(), Volume: l.Disc.Volume, Type: l.Disc.Type, Status: s.ripStatus(dir)})
+			}
 			continue
 		}
 		row := jobRow{Name: e.Name(), Volume: res.Disc.Volume, Type: res.Disc.Type, Ripped: res.Ripped()}
@@ -268,6 +272,7 @@ type titleRow struct {
 	job.Title
 	Source   string
 	Segments string
+	Disc     *makemkv.Title // as MakeMKV listed it
 	Bytes    int64
 	Chapters int
 	Choice   TitleChoice
@@ -321,6 +326,7 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 			}
 		}
 		if d := discTitle(res, t.Index); d != nil {
+			row.Disc = d
 			row.Source, row.Segments, row.Bytes, row.Chapters = d.SourceFile, strings.Join(d.Segments, ","), d.Bytes, d.Chapters
 			if row.Source == "" {
 				row.Source = "title " + d.Original
@@ -342,6 +348,10 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 }
 
 func (s *Server) jobPage(w http.ResponseWriter, r *http.Request) {
+	if res, ok := s.listed(r.PathValue("name")); ok {
+		s.pickPage(w, res)
+		return
+	}
 	res, ok := s.load(w, r)
 	if !ok {
 		return

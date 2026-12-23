@@ -25,12 +25,16 @@ are video-import's; moving files into the libraries is video-ingest's, with no c
   `TV Shows/<Show> (<Year>)/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv`, a
   colon as ` - `, Windows' forbidden characters dropped.
 
-- `disc-rip run` (`internal/job`) rips a disc: every title, however short, none skipped. A
-  DVD's come straight from the disc in one MakeMKV run, with no backup; a Blu-ray's from a
-  folder backup, not yet tried on a real one. Each keeps every track on the disc (operator,
-  2026-12-23 (Wed)): which to drop is chosen on the page. From a DVD's disc its own
-  default-audio command isn't read, so the original language or the first track is
-  suggested, and TheDiscDB can't be asked, which needs the disc's files.
+- `disc-rip run` (`internal/job`) rips a disc in two halves (operator, 2026-12-23 (Wed)).
+  It reads MakeMKV's title list and, with 7-Zip, the disc's file list (the content hash)
+  and its navigation files (the default audio); not yet tried on a real disc. It leaves
+  them in the job's folder as `disc.json` and waits for `picks.json`, looking every two
+  seconds. Then it rips the titles picked, straight from the disc, no copy of the whole
+  made: one MakeMKV run for every title, else one run each, as MakeMKV takes one or all.
+  `progress.json` says how far it is, its time renewed every 10 seconds. Each title keeps
+  every track on the disc: which to drop is chosen on the page. `--all` asks nothing;
+  `--armed F` lets a waiting disc go once F is gone; `--event F` is told when a disc
+  starts and stops waiting. A folder a dead rip left is removed by the next.
 
 ## The page
 
@@ -43,9 +47,15 @@ derived from the password, so it outlives the page's idle stop and a new passwor
 every session; a wrong password waits a second, one try at a time; "Log out" on every
 page ends it. A form posted from another site is refused, the login's included.
 
-- The front page lists the work area's discs, each with a status word: `waiting for a
-  choice`, `busy: ...`, `filed`, `nothing ripped`.
-- A disc's page: what it is - found on TMDB (`TMDB_TOKEN`, TMDB's API read access
+- The front page lists the work area's discs, each with a status word: `waiting for you to
+  pick its titles`, `ripping title N, i of n`, `waiting for a choice`, `busy: ...`, `filed`, `nothing ripped`.
+- **Picking** (`pick.go`): a disc `run` is waiting on shows every title with its length,
+  size, tracks and everything MakeMKV says of it; the film or episodes TheDiscDB names are
+  ticked; a Blu-ray's versions of one film (lengths within a tenth, at least half their
+  pieces shared) are put together, with the pieces each alone plays. The picks are
+  written once. A rip not heard from for two minutes is said to have stopped, and can be
+  forgotten.
+- A disc's page once ripped: what it is - found on TMDB (`TMDB_TOKEN`, TMDB's API read access
   token, sent as a header) or typed in - then one section per title with its source,
   length, chapters, size, segments and status, six stills and a 20-second
   clip (made by ffmpeg when first asked for, one at a time, kept until filing).
@@ -66,8 +76,8 @@ page ends it. A form posted from another site is refused, the login's included.
   another moves there, and the episodes are numbered again in the page's order from the
   lowest, within each season; a renumbered episode's name is cleared, so saving fills
   TMDB's in again. The numbers can always be typed instead.
-- A rip still being written has no summary yet: it isn't listed, and nothing of it is
-  touched.
+- A rip still being written has no summary yet: it is listed with how far it is, and
+  can't be organised.
 - The review lists every file filing will write, with its final name, and what stops it
   (nothing identified, a name the outbox has - never overwritten - two titles to one
   name, two titles as the film). Filing hands the
@@ -96,8 +106,8 @@ MIT).
   tenth of the files unreadable, no disc, under half the last index's discs - keeps the
   last index and writes `D/warning`; so does a refresh past its own 10-minute deadline (`RefreshConfig.Timeout`; a hung fetch is killed). It exits 0 all the same.
 - The content hash: MD5 over the sizes of a Blu-ray's `BDMV/STREAM/*.m2ts` or a DVD's
-  `VIDEO_TS` VOB/IFO/BUP files, sorted by name, each as 8 little-endian bytes - from the
-  job's backup folder. Tested against two real discs' file lists.
+  `VIDEO_TS` VOB/IFO/BUP files, sorted by name, each as 8 little-endian bytes - read
+  from the disc by `run`. Tested against two real discs' file lists.
 - The page (`--thediscdb D`): a disc whose hash is in the index is offered with a
   **Use** button - the film or series, and each title paired (source file and segment
   map, else length and size) as the film, an episode or skipped, marked `matched`. The

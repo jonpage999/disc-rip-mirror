@@ -56,42 +56,6 @@ func TestContentHashRealDiscs(t *testing.T) {
 	}
 }
 
-// The hash of a backup folder on disk - the entry point the page calls -
-// with each file made at its real size (sparse, so nothing is written).
-// Files the recipe leaves out are made too, and a BDMV/BACKUP copy of a
-// stream, so its choice is what is tested.
-func TestHashBackupRealDiscs(t *testing.T) {
-	for _, c := range []struct{ files, want string }{
-		{"unstoppable-2017-dvd.files", unstoppableDVD},
-		{"total-recall-2006-bluray.files", totalRecallBluray},
-	} {
-		dir := t.TempDir()
-		files := inventory(t, c.files)
-		files = append(files, File{"BDMV/BACKUP/STREAM/00000.m2ts", 5}, File{"BDMV/STREAM/SSIF/00000.ssif", 7})
-		for _, f := range files {
-			p := filepath.Join(dir, filepath.FromSlash(f.Path))
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			fh, err := os.Create(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := fh.Truncate(f.Size); err != nil {
-				t.Fatal(err)
-			}
-			fh.Close()
-		}
-		got, err := HashBackup(dir)
-		if err != nil || got != c.want {
-			t.Errorf("%s: %s, %v; want %s", c.files, got, err, c.want)
-		}
-	}
-	if _, err := HashBackup(t.TempDir()); err == nil {
-		t.Error("an empty folder hashed")
-	}
-}
-
 func TestContentHashChoosesFiles(t *testing.T) {
 	base := []File{{"BDMV/STREAM/00001.m2ts", 10}, {"BDMV/STREAM/00002.m2ts", 20}}
 	want := ContentHash(base)

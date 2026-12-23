@@ -1,8 +1,7 @@
-// Package job is one disc, start to end, before anything is chosen or
-// filed: every title ripped - a DVD's straight from the disc, a Blu-ray's
-// from a backup of it - with every track on it, the tray opened, and a
-// summary written beside them. Choosing titles and tracks, and filing, come
-// after, from the summary.
+// Package job is one disc's rip: what is on it read and left for the page,
+// the titles picked there ripped straight from the disc with every track,
+// the tray opened, and a summary written beside them. Organising and filing
+// come after, from the summary.
 package job
 
 import (
@@ -13,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,21 +24,28 @@ import (
 
 const gib = 1 << 30
 
-// theDisc is the drive as MakeMKV numbers it. Its backup command takes no
-// device path; the container is given one drive, so that is the first.
+// theDisc is the drive as MakeMKV numbers it: the container is given one,
+// so the first.
 const theDisc = "disc:0"
 
 // everything stops MakeMKV leaving out titles under two minutes, its own
 // default. A title's number depends on it, so every call passes it.
 const everything = "--minlength=0"
 
+type discTitle = makemkv.Title
+
 // Config is one job's settings.
 type Config struct {
 	Device string       // the drive, /dev/sr1
 	Eject  func() error // opens its tray
 	Work   string       // the work area, VideoImport
-	// Reserve is the free space the media disk keeps after the job's
-	// worst case: the backup or MakeMKV's own files, and every rip.
+	All    bool         // rip every title, asking nothing
+	// Armed is the arming's file: a disc waiting for its picks is let go
+	// once it is gone. "" waits for as long as it takes.
+	Armed string
+	Event string        // the file that tells the host a disc is waiting
+	Poll  time.Duration // how often to look for the picks
+	// Reserve is the free space the media disk keeps after the rips.
 	Reserve uint64
 	// OriginalLang is the film's original language, when known (TMDB's
 	// ISO 639-1): a fallback for the default audio.
@@ -68,6 +75,12 @@ type Result struct {
 	Ended   time.Time     `json:"ended"`
 	Disc    *makemkv.Disc `json:"disc"`
 	Titles  []Title       `json:"titles"`
+	// Hash is the disc's content hash, as TheDiscDB knows it; HashErr why
+	// there is none.
+	Hash    string `json:"hash,omitempty"`
+	HashErr string `json:"hash_error,omitempty"`
+	// Stopped is why nothing was ripped, when that was asked for.
+	Stopped string `json:"-"`
 }
 
 // Failed counts titles that failed.
@@ -98,9 +111,6 @@ func (c Config) logf(format string, a ...any) {
 	}
 }
 
-// capacity is the most a Blu-ray holds, and so its backup.
-const capacity = 50 * gib
-
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 func info(ctx context.Context, r run.Runner, source string) (*makemkv.Disc, error) {
@@ -111,84 +121,98 @@ func info(ctx context.Context, r run.Runner, source string) (*makemkv.Disc, erro
 	return makemkv.Parse(strings.NewReader(string(out)))
 }
 
-// Run does one disc. An error is a job that stopped; a title that failed
-// is in the result, the job going on to the next.
+// Run does one disc. An error is a job that stopped, its folder removed; a
+// title that failed is in the result, the job going on to the next.
 func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
+	sweep(c)
 	res := &Result{Started: c.Now().UTC()}
 	c.logf("==> reading the disc in %s", c.Device)
 	disc, err := info(ctx, r, theDisc)
 	if err != nil {
 		return nil, fmt.Errorf("reading the disc: %w", err)
 	}
-	var total uint64
-	for _, t := range disc.Titles {
-		total += uint64(t.Bytes)
-	}
 	if len(disc.Titles) == 0 {
 		return nil, fmt.Errorf("MakeMKV found no titles on the disc")
 	}
-	bluray := strings.Contains(disc.Type, "Blu-ray")
-	need := total + c.Reserve
-	if bluray {
-		need = capacity + total + c.Reserve
-	}
-	free, err := c.Free(c.Work)
-	if err != nil {
-		return nil, err
-	}
-	if free < need {
-		return nil, fmt.Errorf("%s has %d GiB free; this %s needs up to %d GiB and %d GiB kept free",
-			c.Work, free/gib, disc.Type, (need-c.Reserve)/gib, c.Reserve/gib)
-	}
+	res.Disc = disc
+	hints := look(ctx, r, c, res)
 
 	label := unsafe.ReplaceAllString(disc.Volume, "_")
 	if label == "" {
 		label = "disc"
 	}
 	res.Dir = filepath.Join(c.Work, res.Started.Format("20060102-150405")+"-"+label)
-	backup := filepath.Join(res.Dir, "backup")
 	raw := filepath.Join(res.Dir, "raw")
 	for _, d := range []string{raw, filepath.Join(res.Dir, "titles")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		// 0777: video-import organises and removes what is ripped here, and
+		// the inbox's default ACL grants no more than the mode asks for.
+		if err := os.MkdirAll(d, 0o777); err != nil {
 			return nil, err
 		}
 	}
-	if !bluray {
-		return res, ripDisc(ctx, r, c, res, disc, raw)
-	}
-
-	c.logf("==> backing up %s (%s) to %s", disc.Volume, disc.Type, backup)
-	if _, err := r.Run(ctx, "makemkvcon", "-r", "--decrypt", "--cache=16", everything, "backup", theDisc, backup); err != nil {
-		return nil, fmt.Errorf("backing up the disc: %w", err)
-	}
-	if !exists(filepath.Join(backup, "BDMV")) {
-		return nil, fmt.Errorf("the backup in %s has no BDMV", backup)
-	}
-	eject(c)
-
-	// The backup's own titles, from here on: MakeMKV numbers them the same
-	// way, and it reads faster than the disc.
-	disc, err = info(ctx, r, "file:"+backup)
-	if err != nil {
-		return nil, fmt.Errorf("reading the backup: %w", err)
-	}
-	res.Disc = disc
-	hints := Hints(backup, disc, c.OriginalLang, c.logf)
-	for _, t := range disc.Titles {
-		tr := Title{Index: t.Index, Duration: t.Duration, Status: "ripped"}
-		if h, ok := hints[t.Index]; ok {
-			tr.Hint = &h
+	done := false
+	defer func() {
+		if !done {
+			os.RemoveAll(res.Dir)
 		}
-		tr.File, tr.Note, err = ripTitle(ctx, r, c, res.Dir, backup, t)
+	}()
+	c.progress(res, Progress{Waiting: !c.All, Title: -1})
+	defer keepBeating(res.Dir)()
+	if err := writeJSON(filepath.Join(res.Dir, discFile), res); err != nil {
+		return nil, err
+	}
+
+	picked := disc.Titles
+	if !c.All {
+		nums, err := c.waitForPicks(ctx, res)
+		if err == errNone || err == errLetGo {
+			res.Stopped = err.Error()
+			eject(c)
+			return res, nil
+		}
 		if err != nil {
-			tr.Status = "FAIL: " + err.Error()
+			return nil, err
 		}
-		c.logf("    title %d (%s): %s", t.Index, t.Duration, tr.line())
-		res.Titles = append(res.Titles, tr)
+		picked = nil
+		for _, t := range disc.Titles {
+			if slices.Contains(nums, t.Index) {
+				picked = append(picked, t)
+			}
+		}
+	}
+	if err := c.room(picked); err != nil {
+		return nil, err
+	}
+	ripDisc(ctx, r, c, res, picked, hints, raw)
+	if ctx.Err() != nil && res.Ripped() == 0 {
+		return nil, ctx.Err()
 	}
 	os.Remove(raw)
+	eject(c)
 	res.Ended = c.Now().UTC()
-	return res, write(res)
+	if err := writeJSON(filepath.Join(res.Dir, summaryFile), res); err != nil {
+		return nil, err
+	}
+	done = true
+	os.Remove(filepath.Join(res.Dir, progressFile))
+	return res, nil
+}
+
+// room refuses a rip the disk hasn't room for.
+func (c Config) room(picked []makemkv.Title) error {
+	var total uint64
+	for _, t := range picked {
+		total += uint64(t.Bytes)
+	}
+	free, err := c.Free(c.Work)
+	if err != nil {
+		return err
+	}
+	if free < total+c.Reserve {
+		return fmt.Errorf("%s has %d GiB free; these %d titles need up to %d GiB and %d GiB kept free",
+			c.Work, free/gib, len(picked), total/gib, c.Reserve/gib)
+	}
+	return nil
 }
 
 func eject(c Config) {
@@ -198,19 +222,34 @@ func eject(c Config) {
 	}
 }
 
-// ripDisc rips a DVD's titles straight from it, all in one MakeMKV run - it
-// takes a minute to open the disc each time.
-func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, disc *makemkv.Disc, raw string) error {
-	res.Disc = disc
-	c.logf("==> ripping all %d titles of %s (%s) to %s", len(disc.Titles), disc.Volume, disc.Type, raw)
-	_, ripErr := r.Run(ctx, "makemkvcon", "-r", "--cache=16", everything, "mkv", theDisc, "all", raw)
-	if ripErr != nil {
-		c.logf("WARNING: MakeMKV ended with an error - keeping what it finished: %v", ripErr)
+// ripDisc rips the picked titles straight from the disc: all of them in one
+// MakeMKV run when that is every title, as it takes a minute to open the
+// disc each time, else each on its own - MakeMKV takes one title or all.
+func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, picked []makemkv.Title, hints map[int]tracks.Hint, raw string) {
+	mkv := func(which string) error {
+		_, err := r.Run(ctx, "makemkvcon", "-r", "--cache=16", everything, "mkv", theDisc, which, raw)
+		if err != nil {
+			c.logf("WARNING: MakeMKV ended with an error - keeping what it finished: %v", err)
+		}
+		return err
 	}
-	for _, t := range disc.Titles {
+	whole := len(picked) == len(res.Disc.Titles)
+	if whole {
+		c.logf("==> ripping all %d titles of %s (%s) to %s", len(picked), res.Disc.Volume, res.Disc.Type, raw)
+		c.progress(res, Progress{Title: -1, Of: len(picked)})
+		mkv("all")
+	}
+	for i, t := range picked {
+		if !whole {
+			c.logf("==> ripping title %d (%s), %d of %d", t.Index, t.Duration, i+1, len(picked))
+			c.progress(res, Progress{Title: t.Index, N: i + 1, Of: len(picked)})
+			empty(raw)
+			mkv(fmt.Sprint(t.Index))
+			t.OutputFile = written(raw, t.OutputFile)
+		}
 		tr := Title{Index: t.Index, Duration: t.Duration, Status: "ripped"}
-		if c.OriginalLang != "" {
-			tr.Hint = &tracks.Hint{DiscRank: -1, OriginalLang: c.OriginalLang}
+		if h, ok := hints[t.Index]; ok {
+			tr.Hint = &h
 		}
 		var err error
 		if tr.File, tr.Note, err = keepTitle(ctx, r, res.Dir, raw, t); err != nil {
@@ -219,10 +258,24 @@ func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, disc *mak
 		c.logf("    title %d (%s): %s", t.Index, t.Duration, tr.line())
 		res.Titles = append(res.Titles, tr)
 	}
-	os.Remove(raw)
-	eject(c)
-	res.Ended = c.Now().UTC()
-	return write(res)
+}
+
+// empty removes what an earlier title's failed run left.
+func empty(raw string) {
+	files, _ := filepath.Glob(filepath.Join(raw, "*"))
+	for _, f := range files {
+		os.Remove(f)
+	}
+}
+
+// written is the file a run for one title left: the name MakeMKV's list
+// gave, or whatever the one file there is called.
+func written(raw, want string) string {
+	files, _ := filepath.Glob(filepath.Join(raw, "*.mkv"))
+	if len(files) != 1 || exists(filepath.Join(raw, want)) {
+		return want
+	}
+	return filepath.Base(files[0])
 }
 
 // keepTitle checks the file MakeMKV wrote for a title and moves it into
@@ -264,29 +317,14 @@ func (t Title) line() string {
 	return t.Status
 }
 
-func ripTitle(ctx context.Context, r run.Runner, c Config, dir, backup string, t makemkv.Title) (string, string, error) {
-	raw := filepath.Join(dir, "raw")
-	c.logf("==> ripping title %d (%s)", t.Index, t.Duration)
-	if _, err := r.Run(ctx, "makemkvcon", "-r", "--cache=16", everything, "mkv", "file:"+backup, fmt.Sprint(t.Index), raw); err != nil {
-		os.Remove(filepath.Join(raw, t.OutputFile))
-		return "", "", err
-	}
-	return keepTitle(ctx, r, dir, raw, t)
-}
-
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
-
-func write(res *Result) error {
-	b, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(res.Dir, "summary.json"), append(b, '\n'), 0o644)
-}
 
 // Text is the result as lines for a person: one line for the disc, one a
 // title, every status in words.
 func (r *Result) Text() string {
+	if r.Stopped != "" {
+		return fmt.Sprintf("%s (%s): nothing ripped - %s\n", r.Disc.Volume, r.Disc.Type, r.Stopped)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s (%s): %d ripped, %d failed - %s\n", r.Disc.Volume, r.Disc.Type, r.Ripped(), r.Failed(), r.Dir)
 	for _, t := range r.Titles {
@@ -295,18 +333,23 @@ func (r *Result) Text() string {
 	return b.String()
 }
 
-// Load reads a job's summary from its folder.
-func Load(dir string) (*Result, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
+// Load reads a ripped disc's summary from its folder.
+func Load(dir string) (*Result, error) { return load(dir, summaryFile) }
+
+// LoadListed reads what is on a disc whose rip hasn't ended.
+func LoadListed(dir string) (*Result, error) { return load(dir, discFile) }
+
+func load(dir, name string) (*Result, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return nil, err
 	}
 	var res Result
 	if err := json.Unmarshal(b, &res); err != nil {
-		return nil, fmt.Errorf("%s/summary.json: %w", dir, err)
+		return nil, fmt.Errorf("%s/%s: %w", dir, name, err)
 	}
 	if res.Disc == nil {
-		return nil, fmt.Errorf("%s/summary.json has no disc", dir)
+		return nil, fmt.Errorf("%s/%s has no disc", dir, name)
 	}
 	res.Dir = dir
 	return &res, nil

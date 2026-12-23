@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"disc-rip/internal/discdb"
 	"disc-rip/internal/run"
 )
 
@@ -28,6 +29,27 @@ const filmLength = time.Hour + 52*time.Minute + 7*time.Second
 var raw = []string{"video:und", "audio:fre", "audio:fre", "audio:eng", "audio:eng", "audio:ger",
 	"subtitles:eng", "subtitles:fre", "subtitles:eng", "subtitles:fre", "subtitles:ger"}
 
+// listing is 7-Zip's of a Blu-ray with two streams.
+const listing = `7-Zip 25.01 (x64)
+
+Listing archive: /dev/sr1
+
+--
+Path = /dev/sr1
+Type = Udf
+Size = 99
+
+----------
+Path = BDMV
+Size = 
+Path = BDMV/MovieObject.bdmv
+Size = 512
+Path = BDMV/STREAM/00012.m2ts
+Size = 1000
+Path = BDMV/STREAM/00040.m2ts
+Size = 2000
+`
+
 type scene struct {
 	t      *testing.T
 	work   string
@@ -35,11 +57,13 @@ type scene struct {
 	fake   *run.Fake
 	free   uint64
 	rawJ   []byte // what mkvmerge -J says of the raw rip
-	noDir  bool   // the backup writes no BDMV
+	files  string // 7-Zip's listing of the disc
+	noList error  // 7-Zip can't read the disc
+	c      Config // All, Armed, Event and Poll
 }
 
 func newScene(t *testing.T) *scene {
-	s := &scene{t: t, work: t.TempDir(), free: 500 * gib, rawJ: jsonTracks(filmLength, raw...)}
+	s := &scene{t: t, work: t.TempDir(), free: 500 * gib, rawJ: jsonTracks(filmLength, raw...), files: listing, c: Config{All: true}}
 	s.sample, _ = os.ReadFile("../makemkv/testdata/film-bluray.txt")
 	s.fake = &run.Fake{On: s.on}
 	return s
@@ -50,13 +74,18 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 	switch {
 	case strings.HasPrefix(line, "makemkvcon -r --cache=1 --minlength=0 info "):
 		return s.sample, nil, true
-	case strings.HasPrefix(line, "makemkvcon -r --decrypt --cache=16 --minlength=0 backup disc:0 "):
-		if !s.noDir {
-			os.MkdirAll(filepath.Join(f[len(f)-1], "BDMV"), 0o755)
+	case line == "7z l -slt -tudf /dev/sr1":
+		return []byte(s.files), s.noList, true
+	case strings.HasPrefix(line, "7z x -y -tudf -o"):
+		return nil, s.noList, true
+	case strings.HasPrefix(line, "makemkvcon -r --cache=16 --minlength=0 mkv disc:0 "):
+		which := []string{f[len(f)-2]}
+		if which[0] == "all" {
+			which = []string{"0", "1"}
 		}
-		return nil, nil, true
-	case strings.HasPrefix(line, "makemkvcon -r --cache=16 --minlength=0 mkv file:"):
-		os.WriteFile(filepath.Join(f[len(f)-1], fmt.Sprintf("title_t%02s.mkv", f[len(f)-2])), []byte("raw"), 0o644)
+		for _, n := range which {
+			os.WriteFile(filepath.Join(f[len(f)-1], fmt.Sprintf("title_t%02s.mkv", n)), []byte("raw"), 0o644)
+		}
 		return nil, nil, true
 	case strings.HasPrefix(line, "mkvmerge -J ") && strings.HasSuffix(line, "t01.mkv"):
 		return jsonTracks(time.Minute+58*time.Second, "video:und", "audio:eng"), nil, true
@@ -71,12 +100,13 @@ func (s *scene) run() (*Result, error) {
 		Device: "/dev/sr1", Eject: func() error { s.fake.Calls = append(s.fake.Calls, "eject /dev/sr1"); return nil }, Work: s.work, Reserve: 50 * gib,
 		Free: func(string) (uint64, error) { return s.free, nil },
 		Now:  func() time.Time { return time.Date(2026, 12, 22, 15, 30, 0, 0, time.UTC) },
+		All:  s.c.All, Armed: s.c.Armed, Event: s.c.Event, Poll: 5 * time.Millisecond,
 	})
 }
 
-// A Blu-ray end to end: backed up, the tray opened, the film and its
+// A Blu-ray end to end, every title asked for: read, the film and its
 // short trailer ripped with every track, the summary written with what the
-// disc says of its default audio, the raw folder gone.
+// disc says of itself, the tray opened, the raw folder gone.
 func TestAJobEndToEnd(t *testing.T) {
 	s := newScene(t)
 	res, err := s.run()
@@ -101,7 +131,13 @@ func TestAJobEndToEnd(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &back) != nil || len(back.Titles) != 2 || back.Titles[0].Hint == nil || back.Titles[0].Hint.DiscRank != -1 {
 		t.Errorf("summary %v %s", err, b)
 	}
-	order := []string{"info disc:0", "backup disc:0", "eject /dev/sr1", "info file:", "mkv file:", "mkvmerge -J", "mkv file:", "mkvmerge -J"}
+	if back.Hash != discdb.ContentHash([]discdb.File{{Path: "BDMV/STREAM/00012.m2ts", Size: 1000}, {Path: "BDMV/STREAM/00040.m2ts", Size: 2000}}) {
+		t.Errorf("hash %q %q", back.Hash, back.HashErr)
+	}
+	if exists(filepath.Join(dir, "progress.json")) {
+		t.Error("the progress is left")
+	}
+	order := []string{"info disc:0", "7z l", "BDMV/MovieObject.bdmv", "mkv disc:0 all", "mkvmerge -J", "mkvmerge -J", "eject /dev/sr1"}
 	if len(s.fake.Calls) != len(order) {
 		t.Fatalf("calls %q", s.fake.Calls)
 	}
@@ -115,32 +151,147 @@ func TestAJobEndToEnd(t *testing.T) {
 	}
 }
 
-// Too little room: refused before anything is written, the disc left in.
+// Too little room: refused before any title is ripped, nothing left behind,
+// the disc left in.
 func TestRefusedWithoutRoom(t *testing.T) {
 	s := newScene(t)
-	s.free = 100 * gib // 50 disc + 29.3 film + 50 kept free > 100
+	s.free = 70 * gib // 29.3 film + 50 kept free > 70
 	_, err := s.run()
 	if err == nil || !strings.Contains(err.Error(), "GiB free") {
 		t.Fatalf("err %v", err)
 	}
-	if len(s.fake.Calls) != 1 {
-		t.Errorf("went on: %q", s.fake.Calls)
+	if c := strings.Join(s.fake.Calls, "\n"); strings.Contains(c, " mkv ") || strings.Contains(c, "eject") {
+		t.Errorf("went on: %q", c)
 	}
 	if entries, _ := os.ReadDir(s.work); len(entries) != 0 {
 		t.Errorf("wrote %v", entries)
 	}
 }
 
-func TestABackupWithoutADiscStructureStops(t *testing.T) {
+// A disc whose file list can't be read is ripped all the same, saying why
+// it has no hash.
+func TestAFileListUnread(t *testing.T) {
 	s := newScene(t)
-	s.noDir = true
-	if _, err := s.run(); err == nil || !strings.Contains(err.Error(), "has no BDMV") {
-		t.Fatalf("err %v", err)
+	s.noList = fmt.Errorf("exit status 2")
+	res, err := s.run()
+	if err != nil || res.Ripped() != 2 || res.Hash != "" || !strings.Contains(res.HashErr, "exit status 2") {
+		t.Errorf("%+v %v", res, err)
 	}
-	for _, c := range s.fake.Calls {
-		if strings.HasPrefix(c, "eject") {
-			t.Error("ejected a failed backup")
+}
+
+// answer waits for the disc's list, as the page would find it, then acts.
+func (s *scene) answer(act func(res *Result)) {
+	go func() {
+		for range 1000 {
+			dirs, _ := filepath.Glob(filepath.Join(s.work, "*", "disc.json"))
+			if len(dirs) == 1 {
+				if res, err := LoadListed(filepath.Dir(dirs[0])); err == nil {
+					act(res)
+					return
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
 		}
+	}()
+}
+
+// Titles picked: the disc waits, says so, and only those are ripped.
+func TestOnlyThePickedTitlesAreRipped(t *testing.T) {
+	s := newScene(t)
+	events := filepath.Join(t.TempDir(), "event")
+	s.c = Config{Event: events}
+	saw, waited := make(chan string, 1), make(chan Progress, 1)
+	s.answer(func(res *Result) {
+		var b []byte
+		for range 1000 {
+			if b, _ = os.ReadFile(events); len(b) > 0 {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		saw <- string(b)
+		p, _ := LoadProgress(res.Dir)
+		waited <- p
+		if err := WritePicks(res, []int{1}); err != nil {
+			t.Error(err)
+		}
+	})
+	res, err := s.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Titles) != 1 || res.Titles[0].Index != 1 || res.Titles[0].Status != "ripped" {
+		t.Errorf("titles %+v", res.Titles)
+	}
+	if got := <-saw; got != "waiting\tA_FRENCH_FILM\n" {
+		t.Errorf("event %q", got)
+	}
+	if p := <-waited; !p.Waiting {
+		t.Errorf("progress %+v", p)
+	}
+	if b, _ := os.ReadFile(events); string(b) != "done\t\n" {
+		t.Errorf("event after %q", b)
+	}
+	calls := strings.Join(s.fake.Calls, "\n")
+	if !strings.Contains(calls, "mkv disc:0 1 ") || strings.Contains(calls, "mkv disc:0 0 ") || strings.Contains(calls, "mkv disc:0 all") {
+		t.Errorf("calls:\n%s", calls)
+	}
+}
+
+// Let go: none picked, or disarmed while waiting - the tray opened, nothing
+// ripped, nothing left, and said.
+func TestADiscLetGo(t *testing.T) {
+	for want, act := range map[string]func(s *scene, res *Result){
+		"nothing ripped - no title was picked":                  func(_ *scene, res *Result) { WritePicks(res, nil) },
+		"nothing ripped - disarmed before any title was picked": func(s *scene, _ *Result) { os.Remove(s.c.Armed) },
+	} {
+		s := newScene(t)
+		s.c = Config{Armed: filepath.Join(t.TempDir(), "armed")}
+		os.WriteFile(s.c.Armed, nil, 0o644)
+		s.answer(func(res *Result) { act(s, res) })
+		res, err := s.run()
+		if err != nil || !strings.Contains(res.Text(), want) {
+			t.Fatalf("%v: %v", want, err)
+		}
+		calls := strings.Join(s.fake.Calls, "\n")
+		if strings.Contains(calls, " mkv ") || !strings.HasSuffix(calls, "eject /dev/sr1") {
+			t.Errorf("%s: calls\n%s", want, calls)
+		}
+		if entries, _ := os.ReadDir(s.work); len(entries) != 0 {
+			t.Errorf("%s: left %v", want, entries)
+		}
+	}
+}
+
+// Picks the page never writes - a title not on the disc - rip nothing.
+func TestPicksNotOnTheDisc(t *testing.T) {
+	s := newScene(t)
+	s.c = Config{}
+	s.answer(func(res *Result) {
+		if WritePicks(res, []int{9}) == nil || WritePicks(res, []int{1, 1}) == nil {
+			t.Error("bad picks written")
+		}
+		os.WriteFile(filepath.Join(res.Dir, "picks.json"), []byte(`{"titles":[9]}`), 0o644)
+	})
+	if _, err := s.run(); err == nil || !strings.Contains(err.Error(), "title 9 isn't on the disc") {
+		t.Errorf("err %v", err)
+	}
+}
+
+// What a dead rip left goes at the next; a ripped disc and anything else
+// stay.
+func TestSweep(t *testing.T) {
+	s := newScene(t)
+	for _, f := range []string{"dead/disc.json", "ripped/disc.json", "ripped/summary.json", "other/file"} {
+		p := filepath.Join(s.work, f)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, nil, 0o644)
+	}
+	if _, err := s.run(); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(s.work, "dead")) || !exists(filepath.Join(s.work, "ripped")) || !exists(filepath.Join(s.work, "other")) {
+		t.Error("swept the wrong folders")
 	}
 }
 
@@ -199,6 +350,7 @@ SINFO:2,0,1,6201,"Video"
 func dvdScene(t *testing.T, wrote map[string]time.Duration, ripErr error) *scene {
 	s := newScene(t)
 	s.sample = []byte(dvdInfo)
+	s.files = "----------\nPath = VIDEO_TS/VTS_01_1.VOB\nSize = 7\n"
 	old := s.fake.On
 	s.fake.On = func(line string) ([]byte, error, bool) {
 		f := strings.Fields(line)
@@ -220,7 +372,7 @@ func dvdScene(t *testing.T, wrote map[string]time.Duration, ripErr error) *scene
 	return s
 }
 
-// A DVD: no backup; every title ripped from the disc in one MakeMKV run,
+// A DVD: every title ripped from the disc in one MakeMKV run,
 // however short, none taken for a repeat, each kept as MakeMKV wrote it;
 // the tray opened at the end.
 func TestADVDIsRippedFromTheDisc(t *testing.T) {
@@ -245,11 +397,11 @@ func TestADVDIsRippedFromTheDisc(t *testing.T) {
 	if strings.Contains(strings.Join(s.fake.Calls, "\n"), "mkvmerge -o") {
 		t.Error("tracks cut at the rip")
 	}
-	if exists(filepath.Join(res.Dir, "raw")) || exists(filepath.Join(res.Dir, "backup")) {
-		t.Error("a raw or backup folder is left")
+	if exists(filepath.Join(res.Dir, "raw")) {
+		t.Error("the raw folder is left")
 	}
 	calls := strings.Join(s.fake.Calls, "\n")
-	if !strings.HasPrefix(calls, "makemkvcon -r --cache=1 --minlength=0 info disc:0\nmakemkvcon -r --cache=16 --minlength=0 mkv disc:0 all ") || !strings.HasSuffix(calls, "eject /dev/sr1") {
+	if !strings.Contains(calls, "mkv disc:0 all ") || !strings.Contains(calls, " /dev/sr1 VIDEO_TS/*.IFO") || res.Hash == "" || !strings.HasSuffix(calls, "eject /dev/sr1") {
 		t.Errorf("calls:\n%s", calls)
 	}
 	if back, err := Load(res.Dir); err != nil || len(back.Titles) != 3 {
@@ -270,5 +422,31 @@ func TestADVDStoppedPartWay(t *testing.T) {
 	}
 	if exists(filepath.Join(res.Dir, "titles", "title01.mkv")) {
 		t.Error("the short rip is left")
+	}
+}
+
+// One title's file is found by its listed name, or as the only one there;
+// two strangers are neither.
+func TestWritten(t *testing.T) {
+	raw := t.TempDir()
+	put := func(n string) { os.WriteFile(filepath.Join(raw, n), nil, 0o644) }
+	if got := written(raw, "a_t03.mkv"); got != "a_t03.mkv" {
+		t.Errorf("nothing written: %q", got)
+	}
+	put("title_t00.mkv")
+	if got := written(raw, "a_t03.mkv"); got != "title_t00.mkv" {
+		t.Errorf("another name: %q", got)
+	}
+	put("x.mkv")
+	if got := written(raw, "a_t03.mkv"); got != "a_t03.mkv" {
+		t.Errorf("two strangers: %q", got)
+	}
+	put("a_t03.mkv")
+	if got := written(raw, "a_t03.mkv"); got != "a_t03.mkv" {
+		t.Errorf("the listed name: %q", got)
+	}
+	empty(raw)
+	if left, _ := os.ReadDir(raw); len(left) != 0 {
+		t.Errorf("left %v", left)
 	}
 }

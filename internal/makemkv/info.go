@@ -63,6 +63,7 @@ type Stream struct {
 	Channels int    `json:"channels,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Flags    int    `json:"flags"`
+	Attrs    []Attr `json:"attrs,omitempty"`
 }
 
 func (s Stream) Has(flag int) bool { return s.Flags&flag != 0 }
@@ -83,6 +84,7 @@ type Title struct {
 	Segments   []string      `json:"segments,omitempty"`
 	OutputFile string        `json:"output_file,omitempty"`
 	Streams    []Stream      `json:"streams"`
+	Attrs      []Attr        `json:"attrs,omitempty"`
 }
 
 // Disc is the whole of one info run.
@@ -188,6 +190,7 @@ func tinfo(titles map[int]*Title, rest string) error {
 		return err
 	}
 	t, v := title(titles, i), f[3]
+	t.Attrs = append(t.Attrs, Attr{atoi(f[1]), v})
 	switch atoi(f[1]) {
 	case attrDuration:
 		t.Duration, err = duration(v)
@@ -222,6 +225,7 @@ func sinfo(titles map[int]*Title, rest string) error {
 		t.Streams = append(t.Streams, Stream{Index: len(t.Streams)})
 	}
 	s, v := &t.Streams[j], f[4]
+	s.Attrs = append(s.Attrs, Attr{atoi(f[2]), v})
 	switch atoi(f[2]) {
 	case attrType:
 		s.Kind = Kind(v)

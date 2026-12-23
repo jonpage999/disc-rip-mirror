@@ -8,3 +8,7 @@
 {{define "state"}}{{if .Busy}}<p class="status busy"><b>BUSY:</b> {{.Busy}} - this page refreshes itself.</p>{{end}}
 {{if .Err}}<p class="status fail"><b>FAIL:</b> {{.Err}}</p>{{end}}
 {{if .Done}}<p class="status ok"><b>ok:</b> {{.Done}}</p>{{end}}{{end}}
+{{define "attrs"}}<details class="attrs"><summary>Everything MakeMKV says</summary>
+<table><tbody>{{range .Attrs}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td>{{.Value}}</td></tr>{{end}}</tbody></table>
+{{range .Streams}}<h4>Track {{.Index}}: {{.Kind}} {{.Lang}}</h4>
+<table><tbody>{{range .Attrs}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td>{{.Value}}</td></tr>{{end}}</tbody></table>{{end}}</details>{{end}}

@@ -2,7 +2,8 @@
 # MakeMKV's command-line tool built from its own Linux tarballs (makemkv-oss
 # from source, makemkv-bin's prebuilt makemkvcon - a glibc binary, so a
 # Debian base; each tarball checked against its SHA-256, read 2026-12-22),
-# mkvtoolnix's mkvmerge, and disc-rip. --target page is video-import's, with
+# mkvtoolnix's mkvmerge, 7-Zip (the disc's file list, read from its UDF
+# directory), and disc-rip. --target page is video-import's, with
 # no MakeMKV in it: ffmpeg (the page's stills and clips), mkvmerge (the
 # tracks not kept cut from a file), git (TheDiscDB's
 # data, fetched weekly by disc-rip thediscdb refresh), and disc-rip.
@@ -59,9 +60,9 @@ COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates
 RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
     echo 'Acquire::https::CAInfo "/etc/ssl/certs/ca-certificates.crt";' > /etc/apt/apt.conf.d/90https-ca && \
     apt-get update && apt-get install -y --no-install-recommends \
-      libssl3t64 libexpat1 zlib1g libavcodec61 mkvtoolnix ca-certificates && \
+      libssl3t64 libexpat1 zlib1g libavcodec61 mkvtoolnix 7zip ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/
 COPY --from=go /out/disc-rip /usr/local/bin/disc-rip
-RUN ldconfig && makemkvcon -r info disc:9999 >/dev/null 2>&1; command -v makemkvcon mkvmerge disc-rip
+RUN ldconfig && makemkvcon -r info disc:9999 >/dev/null 2>&1; command -v makemkvcon mkvmerge 7z disc-rip
 ENTRYPOINT ["/usr/local/bin/disc-rip"]

@@ -1,6 +1,7 @@
 package page
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,24 +15,22 @@ import (
 	"disc-rip/internal/tmdb"
 )
 
-// streams gives the job's backup a BDMV/STREAM of these sizes, and
-// returns its content hash.
-func (s *scene) streams(sizes ...int64) string {
+// hashed gives the job a content hash, as its rip read it, and returns it.
+func (s *scene) hashed() string {
 	s.t.Helper()
-	dir := filepath.Join(s.dir, "backup", "BDMV", "STREAM")
-	os.MkdirAll(dir, 0o755)
-	var files []discdb.File
-	for i, n := range sizes {
-		name := filepath.Join(dir, "0000"+string(rune('0'+i))+".m2ts")
-		f, err := os.Create(name)
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		f.Truncate(n)
-		f.Close()
-		files = append(files, discdb.File{Path: "BDMV/STREAM/" + filepath.Base(name), Size: n})
+	const h = "0A1B2C3D4E5F60718293A4B5C6D7E8F9"
+	s.rewrite(func(r *job.Result) { r.Hash = h })
+	return h
+}
+
+func (s *scene) rewrite(f func(*job.Result)) {
+	s.t.Helper()
+	res := mustLoad(s.t, s.dir)
+	f(res)
+	b, _ := json.Marshal(res)
+	if err := os.WriteFile(filepath.Join(s.dir, "summary.json"), b, 0o644); err != nil {
+		s.t.Fatal(err)
 	}
-	return discdb.ContentHash(files)
 }
 
 // withCopy gives the page a TheDiscDB copy holding these discs.
@@ -78,7 +77,7 @@ func TestTheDiscDBNeverFetched(t *testing.T) {
 // the answer; then it files as any other.
 func TestTheDiscDBMatchUsed(t *testing.T) {
 	s := newScene(t, func(dir string) *job.Result { return aFilm(t, dir) })
-	h := s.streams(1000, 2000)
+	h := s.hashed()
 	s.withCopy(map[string][]discdb.Disc{h: {aFilmRecord}})
 	body := s.page("/job/" + jobName)
 	for _, want := range []string{
@@ -125,7 +124,7 @@ func TestTheDiscDBMatchUsed(t *testing.T) {
 // matches. A disc not in the copy says so, with its hash.
 func TestTheDiscDBWarningAndNoMatch(t *testing.T) {
 	s := newScene(t, func(dir string) *job.Result { return aFilm(t, dir) })
-	h := s.streams(1000, 2000)
+	h := s.hashed()
 	dir := s.withCopy(map[string][]discdb.Disc{h: {aFilmRecord}})
 	line := "TheDiscDB: the refresh at 2026-12-27T03:00:00Z (Sun) failed (fetching x: exit status 128) - the page uses the copy of 2026-12-20T03:00:00Z (Sun)"
 	os.WriteFile(filepath.Join(dir, discdb.WarningFile), []byte(line+"\n"), 0o644)
@@ -138,9 +137,9 @@ func TestTheDiscDBWarningAndNoMatch(t *testing.T) {
 	if body := s.page("/job/" + jobName); !strings.Contains(body, "TheDiscDB: not in its data (content hash "+h+")") {
 		t.Errorf("no match:\n%s", body)
 	}
-	os.RemoveAll(filepath.Join(s.dir, "backup"))
-	if body := s.page("/job/" + jobName); !strings.Contains(body, "TheDiscDB: no content hash for this disc") {
-		t.Errorf("no backup:\n%s", body)
+	s.rewrite(func(r *job.Result) { r.Hash, r.HashErr = "", "the disc's file list can't be read: 7z" })
+	if body := s.page("/job/" + jobName); !strings.Contains(body, "TheDiscDB: no content hash for this disc (the disc") {
+		t.Errorf("no hash:\n%s", body)
 	}
 }
 
@@ -150,7 +149,7 @@ func TestTheDiscDBWarningAndNoMatch(t *testing.T) {
 func TestTheDiscDBSeries(t *testing.T) {
 	s := newScene(t, aSeries)
 	s.srv.TMDB = tmdbServer(t)
-	h := s.streams(5)
+	h := s.hashed()
 	rec := discdb.Disc{Kind: discdb.Series, Title: "The Show", Year: 2020, TMDB: 5, Release: "Season 1", Disc: 1,
 		Path: "data/series/The Show (2020)/season-1/disc01.json", Titles: []discdb.Title{
 			{Seconds: 176 * 60, Type: "Extra", Name: "Play all"},

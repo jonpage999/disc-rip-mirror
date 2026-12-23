@@ -1,7 +1,7 @@
 // disc-rip: DVDs and Blu-rays ripped, organised and named.
 //
 //	disc-rip info <source>          the titles and the track plan for each
-//	disc-rip run --device D --work W  rip and filter one disc, open the tray
+//	disc-rip run --device D --work W  read one disc, rip the titles picked, open the tray
 //	disc-rip page --work W --outbox O --filer F  the page that organises rips into the outbox
 //	disc-rip tidy --movies M --tv T  the renames the naming rule wants, changing nothing
 //	disc-rip thediscdb refresh --dir D  TheDiscDB's data fetched afresh and indexed
@@ -66,7 +66,9 @@ func statfs(path string) (uint64, error) {
 
 const usage = `usage:
   disc-rip info [--json] [--original-language fr] <source>
-  disc-rip run --device <dev> --work <dir> [--reserve-gib 50] [--original-language fr]
+  disc-rip run --device <dev> --work <dir> [--all] [--armed <file>] [--event <file>] [--reserve-gib 50] [--original-language fr]
+      (reads the disc, waits for its titles to be picked on the page, rips them; --all rips every title;
+      with --armed a disc still waiting is let go once that file is gone)
   disc-rip page --work <dir> --outbox <dir> --filer <dir> [--listen 127.0.0.1:8080] [--thediscdb <dir>]
       (PAGE_PASSWORD from the environment, required; TMDB_TOKEN, TMDB's API read access token, for its search)
   disc-rip tidy [--movies <dir>] [--tv <dir>]
@@ -100,7 +102,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			return 1
 		}
 		// A backup folder's own navigation gives the disc's default audio;
-		// a drive read directly gives nothing until it is backed up.
+		// a drive gives it to `run`, not here.
 		hints := map[int]tracks.Hint{}
 		if dir, ok := strings.CutPrefix(fs.Arg(0), "file:"); ok {
 			hints = job.Hints(dir, d, *lang, func(f string, a ...any) { fmt.Fprintf(errOut, f+"\n", a...) })
@@ -133,12 +135,16 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		work := fs.String("work", "", "the work area")
 		reserve := fs.Uint64("reserve-gib", 50, "GiB the disk keeps free")
 		lang := fs.String("original-language", "", "the film's original language (ISO 639-1), a fallback for the default audio")
+		all := fs.Bool("all", false, "rip every title, asking nothing")
+		armed := fs.String("armed", "", "the arming's file: once it is gone, a disc still waiting for its picks is let go")
+		event := fs.String("event", "", "a file told when a disc starts and stops waiting")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *dev == "" || *work == "" {
 			fmt.Fprint(errOut, usage)
 			return 2
 		}
 		res, err := job.Run(ctx, r, job.Config{
 			Device: *dev, Eject: func() error { return tray.Eject(*dev) }, Work: *work, Reserve: *reserve << 30, OriginalLang: *lang,
+			All: *all, Armed: *armed, Event: *event,
 			Free: free, Now: time.Now, Log: errOut,
 		})
 		if err != nil {

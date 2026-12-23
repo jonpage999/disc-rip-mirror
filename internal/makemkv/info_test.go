@@ -66,6 +66,17 @@ func TestParseTheSpikesTitle(t *testing.T) {
 		{Index: 0, Kind: Video, Codec: "V_MPEG2"},
 		{Index: 1, Kind: Audio, Lang: "eng", LangName: "English", Codec: "A_AC3", Channels: 2, Name: "Stereo"},
 	}
+	// Every attribute MakeMKV gave is kept, used here or not.
+	for i := range ti.Streams {
+		if len(ti.Streams[i].Attrs) == 0 {
+			t.Errorf("stream %d has no attributes", i)
+		}
+		ti.Streams[i].Attrs = nil
+	}
+	b, _ := os.ReadFile("testdata/ncis-dvd.txt")
+	if want := strings.Count(string(b), "\nTINFO:0,"); len(ti.Attrs) != want || want == 0 {
+		t.Errorf("%d attributes of title 0 kept, MakeMKV gave %d", len(ti.Attrs), want)
+	}
 	if !reflect.DeepEqual(ti.Streams, want) {
 		t.Errorf("streams\n%+v\nwant\n%+v", ti.Streams, want)
 	}
@@ -123,5 +134,13 @@ func TestParseRefusesABadDuration(t *testing.T) {
 	in := "TCOUNT:1\nTINFO:0,9,0,\"42 minutes\"\n"
 	if _, err := Parse(strings.NewReader(in)); err == nil || !strings.Contains(err.Error(), "line 2") {
 		t.Errorf("err %v", err)
+	}
+}
+
+func TestAttributeNames(t *testing.T) {
+	for id, want := range map[int]string{1: "Type", 16: "SourceFileName", 27: "OutputFileName", 33: "OrderWeight", 49: "Comment", 50: "OffsetSequenceId", 0: "attribute 0", 51: "attribute 51"} {
+		if got := (Attr{ID: id}).Name(); got != want {
+			t.Errorf("%d is %q, want %q", id, got, want)
+		}
 	}
 }

@@ -170,7 +170,7 @@ func readAnswer(path string) (answer, error) {
 
 // File cuts each planned file not yet moved to its chosen tracks, then hands
 // them to the host's filer, which renames each into the outbox - never over a file that is there - then
-// records what was filed and removes what is left of the job (its rips, previews, a Blu-ray's backup),
+// records what was filed and removes what is left of the job (its rips and previews),
 // keeping only its summary, choices and record. A failure stops at that
 // file: the files moved before it stay filed, and the next filing goes on
 // from there.
@@ -271,7 +271,7 @@ func File(ctx context.Context, r run.Runner, res *job.Result, plan []Filing, h H
 		return err
 	}
 	os.Remove(progressPath(res.Dir))
-	for _, d := range []string{"backup", "titles", "previews", "raw"} {
+	for _, d := range []string{"titles", "previews", "raw"} {
 		log("==> removing the job's %s", d)
 		if err := os.RemoveAll(filepath.Join(res.Dir, d)); err != nil {
 			log("WARNING: couldn't remove %s: %v", filepath.Join(res.Dir, d), err)

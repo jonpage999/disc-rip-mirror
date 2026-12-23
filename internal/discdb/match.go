@@ -16,7 +16,7 @@ func (idx *Index) Find(hash string) []Disc {
 	return idx.Discs[strings.ToUpper(hash)]
 }
 
-// Pair pairs each of the backup's titles with the disc's record of it:
+// Pair pairs each of the disc's titles with the disc's record of it:
 // by its source file and segment map when both sides have them (a
 // Blu-ray's playlist), otherwise by length to the second and size to the
 // byte - MakeMKV's own figures on both sides. A title is paired only when

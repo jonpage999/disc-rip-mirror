@@ -1,0 +1,26 @@
+{{template "head" .Busy}}
+<h1>{{.Res.Disc.Volume}} <small>{{.Res.Disc.Type}}{{with .Res.Disc.Name}} - {{.}}{{end}}</small></h1>
+{{if eq .State "gone"}}<p class="status warn"><b>WARNING:</b> video-rip stopped before this disc was ripped. Arm it and put the disc in again.</p>
+<form method="post" action="/job/{{.Name}}/forget"><button>Forget this one</button></form>
+{{else if eq .State "ripping"}}<p class="status busy"><b>BUSY:</b> {{if lt .Prog.Title 0}}ripping all {{.Prog.Of}} titles{{else}}ripping title {{.Prog.Title}}, {{.Prog.N}} of {{.Prog.Of}}{{end}} - this page refreshes itself.</p>
+{{else if eq .State "picked"}}<p class="status busy"><b>BUSY:</b> picked - video-rip takes it in a moment, and this page refreshes itself.</p>
+{{else}}<p class="status"><b>Waiting:</b> the disc is in the drive until you pick its titles.</p>{{end}}
+{{with .DiscDB}}<div class="discdb">
+{{with .Status}}<p>{{.}}</p>{{end}}
+{{with .HashErr}}<p>TheDiscDB: no content hash for this disc ({{.}}).</p>{{end}}
+{{if .Hash}}{{range .Matches}}<p><b>TheDiscDB:</b> {{.Rec.Title}} ({{.Rec.Year}}){{with .Rec.Release}}, {{.}}{{end}}, disc {{.Rec.Disc}}. Its film or episodes are ticked.</p>
+{{else}}<p>TheDiscDB: not in its data.</p>{{end}}{{end}}</div>{{end}}
+<form method="post" action="/job/{{.Name}}/pick">
+<h2>Titles to rip</h2>
+{{range .Groups}}{{if .Versions}}<fieldset class="versions"><legend><b>Versions of the same film</b> - usually one is enough</legend>{{end}}
+{{$v := .Versions}}{{range .Rows}}<section class="title">
+<h3><label><input type="checkbox" name="title" value="{{.Index}}" {{if .Picked}}checked{{end}} {{if ne $.State "waiting"}}disabled{{end}}> Title {{.Index}}</label> <small>{{.Source}} - {{clock .Duration}} - {{.Chapters}} ch - {{gb .Bytes}}</small></h3>
+<p>{{streams .Title}}</p>
+{{range .Pairs}}<p class="discdb">TheDiscDB: {{if .Type}}{{.Type}}{{else}}not named{{end}}{{with .Name}} - {{.}}{{end}}{{if .Episode}} (season {{.Season}}, episode {{.Episode}}){{end}}</p>{{end}}
+{{if $v}}<p>Video only in this version: {{if .Only}}{{join .Only ", "}}{{else}}none{{end}}, of its {{.Pieces}} pieces.</p>{{end}}
+{{template "attrs" .Title}}
+</section>{{end}}
+{{if .Versions}}</fieldset>{{end}}{{end}}
+{{if eq .State "waiting"}}<p><button name="do" value="rip">Rip the ticked titles</button> <button name="do" value="none">Rip none, open the tray</button></p>{{end}}
+</form>
+{{template "foot"}}

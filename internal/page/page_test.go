@@ -84,7 +84,7 @@ func newScene(t *testing.T, res func(dir string) *job.Result) *scene {
 	s.lib = Libraries{Movies: filepath.Join(root, "Movies"), TV: filepath.Join(root, "TV Shows")}
 	s.dir = filepath.Join(s.work, jobName)
 	r := res(s.dir)
-	for _, d := range []string{"backup/BDMV", "titles"} {
+	for _, d := range []string{"titles", "previews"} {
 		os.MkdirAll(filepath.Join(s.dir, d), 0o755)
 	}
 	for _, tt := range r.Titles {
@@ -304,7 +304,7 @@ func TestThePasswordAndOtherSitesForms(t *testing.T) {
 }
 
 // A film from the disc to the library: identified by hand, the longest
-// title suggested as the film, saved, reviewed and filed; the backup and
+// title suggested as the film, saved, reviewed and filed; the previews and
 // rips gone, the record kept, and filing twice refused.
 func TestAFilmFiled(t *testing.T) {
 	s := newScene(t, func(d string) *job.Result { return aFilm(t, d) })
@@ -338,7 +338,7 @@ func TestAFilmFiled(t *testing.T) {
 	if b, err := os.ReadFile(to); err != nil || string(b) != kept {
 		t.Fatalf("filed file: %v %q", err, b)
 	}
-	for _, gone := range []string{"backup", "titles"} {
+	for _, gone := range []string{"previews", "titles"} {
 		if _, err := os.Stat(filepath.Join(s.dir, gone)); err == nil {
 			t.Errorf("%s is left", gone)
 		}

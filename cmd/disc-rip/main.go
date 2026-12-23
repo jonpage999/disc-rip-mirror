@@ -64,7 +64,7 @@ func statfs(path string) (uint64, error) {
 
 const usage = `usage:
   disc-rip info [--json] [--original-language fr] <source>
-  disc-rip run --device <dev> --work <dir> [--min-length 2m] [--reserve-gib 50] [--original-language fr]
+  disc-rip run --device <dev> --work <dir> [--reserve-gib 50] [--original-language fr]
   disc-rip page --work <dir> --movies <dir> --tv <dir> --filer <dir> [--listen 127.0.0.1:8080] [--thediscdb <dir>]
       (PAGE_PASSWORD from the environment, required; TMDB_TOKEN, TMDB's API read access token, for its search)
   disc-rip tidy [--movies <dir>] [--tv <dir>]
@@ -129,7 +129,6 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 		fs.SetOutput(errOut)
 		dev := fs.String("device", "", "the drive")
 		work := fs.String("work", "", "the work area")
-		minLen := fs.Duration("min-length", 2*time.Minute, "shorter titles aren't ripped")
 		reserve := fs.Uint64("reserve-gib", 50, "GiB the disk keeps free")
 		lang := fs.String("original-language", "", "the film's original language (ISO 639-1), a fallback for the default audio")
 		if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *dev == "" || *work == "" {
@@ -137,7 +136,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			return 2
 		}
 		res, err := job.Run(ctx, r, job.Config{
-			Device: *dev, Work: *work, MinLength: *minLen, Reserve: *reserve << 30, OriginalLang: *lang,
+			Device: *dev, Work: *work, Reserve: *reserve << 30, OriginalLang: *lang,
 			Free: free, Now: time.Now, Log: errOut,
 		})
 		if err != nil {

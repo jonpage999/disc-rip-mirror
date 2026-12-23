@@ -455,7 +455,7 @@ func TestFlagsAndRerip(t *testing.T) {
 	if st := f.srv.stateOf(jobName); !strings.Contains(st.Err, "ripping title 0 again") {
 		t.Errorf("state %+v", st)
 	}
-	if !strings.Contains(strings.Join(f.fake.Calls, "\n"), "makemkvcon -r --cache=16 mkv file:"+filepath.Join(f.dir, "backup")+" 0 ") {
+	if !strings.Contains(strings.Join(f.fake.Calls, "\n"), "makemkvcon -r --cache=16 --minlength=0 mkv file:"+filepath.Join(f.dir, "backup")+" 0 ") {
 		t.Errorf("calls %q", f.fake.Calls)
 	}
 	if body := f.page("/job/" + jobName); !strings.Contains(body, "FAIL:</b> ripping title 0 again") {

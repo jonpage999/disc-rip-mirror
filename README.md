@@ -23,6 +23,13 @@ DVDs and Blu-rays into the Movies and TV Shows libraries. The design is server-r
   `TV Shows/<Show> (<Year>)/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv`, a
   colon as ` - `, Windows' forbidden characters dropped.
 
+- `disc-rip run` (`internal/job`) rips a disc: every title, however short, none skipped. A
+  DVD's come straight from the disc in one MakeMKV run, with no backup; a Blu-ray's from a
+  folder backup, not yet tried on a real one. Each is cut to the track rule; one it can't be
+  applied to (a clip with no audio) keeps every track, and says so. From a DVD's disc its
+  own default-audio command isn't read, so the original language or the first track is
+  used, and TheDiscDB can't be asked, which needs the disc's files.
+
 ## The page
 
 `disc-rip page --work W --movies M --tv T` is where a ripped disc is chosen and filed

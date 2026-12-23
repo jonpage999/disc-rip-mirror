@@ -2,7 +2,7 @@
 <h1>{{.Res.Disc.Volume}} <small>{{.Res.Disc.Type}}{{with .Res.Disc.Name}} - {{.}}{{end}}</small></h1>
 {{if eq .State "gone"}}<p class="status warn"><b>WARNING:</b> video-rip stopped before this disc was ripped. Arm it and put the disc in again. Any title it had finished is kept when you forget this one, and can be organised.</p>
 <form method="post" action="/job/{{.Name}}/forget"><button>Forget this one</button></form>
-{{else if eq .State "ripping"}}<p class="status busy"><b>BUSY:</b> {{if lt .Prog.Title 0}}ripping all {{.Prog.Of}} titles{{else}}ripping title {{.Prog.Title}}, {{.Prog.N}} of {{.Prog.Of}}{{end}} - this page refreshes itself.</p>
+{{else if eq .State "ripping"}}<p class="status busy"><b>BUSY:</b> {{.Rip}} - this page refreshes itself.</p>
 {{else if eq .State "picked"}}<p class="status busy"><b>BUSY:</b> picked - video-rip takes it in a moment, and this page refreshes itself.</p>
 {{else}}<p class="status"><b>Waiting:</b> the disc is in the drive until you pick its titles.</p>{{end}}
 {{with .DiscDB}}<div class="discdb">

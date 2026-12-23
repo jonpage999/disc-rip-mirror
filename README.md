@@ -97,8 +97,9 @@ page ends it. A form posted from another site is refused, the login's included.
   another moves there, and the episodes are numbered again in the page's order from the
   lowest, within each season; a renumbered episode's name is cleared, so saving fills
   TMDB's in again. The numbers can always be typed instead.
-- A rip still being written has no summary yet: it is listed with how far it is, and
-  can't be organised.
+- A rip still being written has no summary yet: it is listed with how far it is -
+  the title, for how long, and MakeMKV's step and percentage (`rip.log`, its `--progress`
+  file) - and can't be organised.
 - The review lists every file filing will write, with its final name, and what stops it
   (nothing identified, a name the outbox has - never overwritten - two titles to one
   name, two titles as the film). Filing hands the

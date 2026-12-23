@@ -23,6 +23,7 @@ const (
 	progressFile = "progress.json"
 	summaryFile  = "summary.json"
 	partialFile  = "partial.json" // the summary so far, after each title
+	ripLog       = "rip.log"      // MakeMKV's own progress, while it rips
 )
 
 // beat is how often a rip renews progress.json; Stale is the age at which
@@ -43,6 +44,10 @@ type Progress struct {
 	Title   int  `json:"title"` // being ripped now; -1 for all in one run
 	N       int  `json:"n"`     // the how-manyth it is
 	Of      int  `json:"of"`
+
+	Started time.Time `json:"started,omitzero"`  // this title's rip
+	What    string    `json:"what,omitempty"`    // MakeMKV's words for its step
+	Percent int       `json:"percent,omitempty"` // of that step
 }
 
 var (
@@ -180,19 +185,27 @@ func (c Config) progress(res *Result, p Progress) {
 	}
 }
 
-// keepBeating renews progress.json until stopped, writing it again rather
-// than setting its time: on the box the inbox's owner takes each file over
-// as it arrives, and only a file's owner may set its time (the page said a
-// rip was dead two minutes into Titanic, 2026-12-23 (Wed)).
-func keepBeating(dir string, every time.Duration) (stop func()) {
-	path := filepath.Join(dir, progressFile)
-	renew := func() {
-		progressMu.Lock()
-		defer progressMu.Unlock()
-		if b, err := os.ReadFile(path); err == nil {
-			writeJSON(path, json.RawMessage(b))
+// follow says how far MakeMKV has got with a rip, from the progress file it
+// writes, until stopped.
+func (c Config) follow(res *Result, p Progress) (stop func()) {
+	log := filepath.Join(res.Dir, ripLog)
+	os.Remove(log)
+	p.Started = time.Now()
+	c.progress(res, p)
+	stopped := every(2*time.Second, func() {
+		if what, percent := parseProgress(log); what != p.What || percent != p.Percent {
+			p.What, p.Percent = what, percent
+			c.progress(res, p)
 		}
+	})
+	return func() {
+		stopped()
+		os.Remove(log)
 	}
+}
+
+// every calls do every so often until stopped, which waits for the last.
+func every(d time.Duration, do func()) (stop func()) {
 	done, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -200,12 +213,27 @@ func keepBeating(dir string, every time.Duration) (stop func()) {
 			select {
 			case <-done:
 				return
-			case <-time.After(every):
-				renew()
+			case <-time.After(d):
+				do()
 			}
 		}
 	}()
 	return func() { close(done); <-ended }
+}
+
+// keepBeating renews progress.json until stopped, writing it again rather
+// than setting its time: on the box the inbox's owner takes each file over
+// as it arrives, and only a file's owner may set its time (the page said a
+// rip was dead two minutes into Titanic, 2026-12-23 (Wed)).
+func keepBeating(dir string, often time.Duration) (stop func()) {
+	path := filepath.Join(dir, progressFile)
+	return every(often, func() {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		if b, err := os.ReadFile(path); err == nil {
+			writeJSON(path, json.RawMessage(b))
+		}
+	})
 }
 
 // Recover makes a rip that died the disc it had got to: its finished titles

@@ -39,8 +39,8 @@ type pickView struct {
 	Groups []pickGroup
 	DiscDB *discView
 	State  string // waiting, picked, ripping, gone
-	Prog   job.Progress
-	Busy   bool // refresh the page by itself
+	Rip    string // how far a rip has got, in words
+	Busy   bool   // refresh the page by itself
 }
 
 // ripState is how a disc not ripped yet stands, for the page.
@@ -58,6 +58,22 @@ func (s *Server) ripState(dir string) (string, job.Progress) {
 	return "waiting", p
 }
 
+// ripWords is how far a rip has got: the title, MakeMKV's step and its
+// percentage, and for how long.
+func ripWords(p job.Progress, now time.Time) string {
+	words := fmt.Sprintf("ripping title %d, %d of %d", p.Title, p.N, p.Of)
+	if p.Title < 0 {
+		words = fmt.Sprintf("ripping all %d titles", p.Of)
+	}
+	if !p.Started.IsZero() {
+		words += fmt.Sprintf(", for %s so far", clock(max(0, now.Sub(p.Started)).Round(time.Second)))
+	}
+	if p.What != "" {
+		words += fmt.Sprintf(" - MakeMKV: %s, %d%%", p.What, p.Percent)
+	}
+	return words
+}
+
 // ripStatus is that in words, for the front page.
 func (s *Server) ripStatus(dir string) string {
 	st, p := s.ripState(dir)
@@ -65,10 +81,7 @@ func (s *Server) ripStatus(dir string) string {
 	case "gone":
 		return "stopped before it was ripped"
 	case "ripping":
-		if p.Title < 0 {
-			return fmt.Sprintf("ripping all %d titles", p.Of)
-		}
-		return fmt.Sprintf("ripping title %d, %d of %d", p.Title, p.N, p.Of)
+		return ripWords(p, s.Now())
 	case "picked":
 		return "picked, about to rip"
 	}
@@ -143,7 +156,8 @@ func onlyIn(t makemkv.Title, group []makemkv.Title) []string {
 
 func (s *Server) pickPage(w http.ResponseWriter, res *job.Result) {
 	v := pickView{Name: filepath.Base(res.Dir), Res: res, DiscDB: s.discLookup(res)}
-	v.State, v.Prog = s.ripState(res.Dir)
+	st, prog := s.ripState(res.Dir)
+	v.State, v.Rip = st, ripWords(prog, s.Now())
 	v.Busy = v.State == "picked" || v.State == "ripping"
 	picks, answered, _ := job.LoadPicks(res.Dir)
 	for _, g := range groups(res.Disc.Titles) {

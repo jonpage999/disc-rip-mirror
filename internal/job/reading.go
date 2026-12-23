@@ -54,26 +54,14 @@ func (c Config) reading(started time.Time) (stop func()) {
 		}
 	}
 	say()
-	done, ended := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(ended)
-		for {
-			select {
-			case <-done:
-				return
-			case <-time.After(2 * time.Second):
-				say()
-			}
-		}
-	}()
+	end := every(2*time.Second, say)
 	stopped := false
 	return func() {
 		if stopped {
 			return
 		}
 		stopped = true
-		close(done)
-		<-ended
+		end()
 		os.Remove(filepath.Join(c.Work, readingFile))
 		os.Remove(log)
 	}

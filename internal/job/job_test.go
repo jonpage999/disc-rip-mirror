@@ -82,7 +82,7 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 		return []byte(s.files), s.noList, true
 	case strings.HasPrefix(line, "7z x -y -tudf -o"):
 		return nil, s.noList, true
-	case strings.HasPrefix(line, "makemkvcon -r --cache=16 --minlength=0 mkv disc:0 "):
+	case strings.HasPrefix(line, "makemkvcon -r --cache=16 --minlength=0 --progress="+filepath.Join(s.work, "")) && strings.Contains(line, "/rip.log mkv disc:0 "):
 		which := []string{f[len(f)-2]}
 		if which[0] == "all" {
 			which = []string{"0", "1"}
@@ -368,7 +368,7 @@ func dvdScene(t *testing.T, wrote map[string]time.Duration, ripErr error) *scene
 	old := s.fake.On
 	s.fake.On = func(line string) ([]byte, error, bool) {
 		f := strings.Fields(line)
-		if strings.HasPrefix(line, "makemkvcon -r --cache=16 --minlength=0 mkv disc:0 all ") {
+		if strings.HasPrefix(line, "makemkvcon -r --cache=16 --minlength=0 --progress=") && strings.Contains(line, " mkv disc:0 all ") {
 			for name := range wrote {
 				os.WriteFile(filepath.Join(f[len(f)-1], name), []byte("raw"), 0o644)
 			}
@@ -573,5 +573,27 @@ func TestAnUnreadableRipIsKept(t *testing.T) {
 	}
 	if exists(filepath.Join(res.Dir, partialFile)) {
 		t.Error("partial.json is left")
+	}
+}
+
+// While MakeMKV rips, progress.json follows the progress file it writes.
+func TestARipSaysHowFar(t *testing.T) {
+	dir := t.TempDir()
+	stop := Config{}.follow(&Result{Dir: dir}, Progress{Title: 3, N: 1, Of: 2})
+	if p, _ := LoadProgress(dir); p.Title != 3 || p.Started.IsZero() || p.What != "" {
+		t.Errorf("at the start %+v", p)
+	}
+	log := filepath.Join(dir, "rip.log")
+	os.WriteFile(log, []byte("PRGT:5018,0,\"Opening\"\nPRGV:9,65536,65536\nPRGT:5024,1,\"Saving to MKV file\"\nPRGV:1,28180,65536\n"), 0o644)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if p, _ := LoadProgress(dir); p.What == "Saving to MKV file" && p.Percent == 42 && p.Title == 3 && !p.Started.IsZero() {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("still %+v", p)
+		}
+	}
+	stop()
+	if exists(log) {
+		t.Error("MakeMKV's progress file is left")
 	}
 }

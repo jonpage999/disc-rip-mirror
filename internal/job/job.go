@@ -246,8 +246,9 @@ func eject(c Config) {
 // MakeMKV run when that is every title, as it takes a minute to open the
 // disc each time, else each on its own - MakeMKV takes one title or all.
 func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, picked []makemkv.Title, hints map[int]tracks.Hint, raw string) {
-	mkv := func(which string) error {
-		_, err := r.Run(ctx, "makemkvcon", "-r", "--cache=16", everything, "mkv", theDisc, which, raw)
+	mkv := func(which string, p Progress) error {
+		defer c.follow(res, p)()
+		_, err := r.Run(ctx, "makemkvcon", "-r", "--cache=16", everything, "--progress="+filepath.Join(res.Dir, ripLog), "mkv", theDisc, which, raw)
 		if err != nil {
 			c.logf("WARNING: MakeMKV ended with an error - keeping what it finished: %v", err)
 		}
@@ -256,15 +257,13 @@ func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, picked []
 	whole := len(picked) == len(res.Disc.Titles)
 	if whole {
 		c.logf("==> ripping all %d titles of %s (%s) to %s", len(picked), res.Disc.Volume, res.Disc.Type, raw)
-		c.progress(res, Progress{Title: -1, Of: len(picked)})
-		mkv("all")
+		mkv("all", Progress{Title: -1, Of: len(picked)})
 	}
 	for i, t := range picked {
 		if !whole {
 			c.logf("==> ripping title %d (%s), %d of %d", t.Index, t.Duration, i+1, len(picked))
-			c.progress(res, Progress{Title: t.Index, N: i + 1, Of: len(picked)})
 			empty(raw)
-			mkv(fmt.Sprint(t.Index))
+			mkv(fmt.Sprint(t.Index), Progress{Title: t.Index, N: i + 1, Of: len(picked)})
 			t.OutputFile = written(raw, t.OutputFile)
 		}
 		tr := Title{Index: t.Index, Duration: t.Duration, Status: "ripped"}

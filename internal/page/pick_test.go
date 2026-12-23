@@ -117,6 +117,10 @@ func TestPickingTitles(t *testing.T) {
 	if body := s.page("/"); !strings.Contains(body, "ripping title 3, 1 of 1") {
 		t.Errorf("index:\n%s", body)
 	}
+	s.rip(job.Progress{Title: 3, N: 1, Of: 1, Started: s.srv.Now().Add(-6 * time.Minute), What: "Saving to MKV file", Percent: 43}, 0)
+	for _, at := range []string{"/", "/job/" + jobName} {
+		s.has(at, "ripping title 3, 1 of 1, for 0:06:00 so far - MakeMKV: Saving to MKV file, 43%")
+	}
 	if w := s.do("POST", "/job/"+jobName+"/forget", url.Values{}); w.Code != http.StatusConflict {
 		t.Errorf("a disc being ripped forgotten: %d", w.Code)
 	}

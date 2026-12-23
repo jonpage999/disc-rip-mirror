@@ -21,9 +21,11 @@ are video-import's; moving files into the libraries is video-ingest's, with no c
   setting it from a register or a menu button, sets nothing readable. MakeMKV's own "d"
   mark is never used: it marks the first track it writes.
 - `internal/naming` builds the libraries' names:
-  `Movies/<Title> (<Year>)/<Title> (<Year>).mkv` and
-  `TV Shows/<Show> (<Year>)/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv`, a
-  colon as ` - `, Windows' forbidden characters dropped.
+  `Movies/<Title> (<Year>) {tmdb-N}/<Title> (<Year>) {tmdb-N}.mkv` and
+  `TV Shows/<Show> (<Year>) {tmdb-N}/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv`, a
+  colon as ` - `, Windows' forbidden characters dropped. The id (operator, 2026-12-23
+  (Wed)) is what Plex and Jellyfin match by; on an episode's file Jellyfin would take it
+  for the episode's own. A title typed in without TMDB has none.
 
 - `disc-rip run` (`internal/job`) rips a disc in two halves (operator, 2026-12-23 (Wed)).
   It reads MakeMKV's title list and, with 7-Zip, the disc's file list (the content hash)
@@ -145,7 +147,7 @@ than one video in a film's folder, an episode with no SxxEyy or in another seaso
 folder, a folder that isn't a season). A colon written as ` -` or dropped, a file named
 apart from its folder, `Season 1` and `Specials` (`Season 00`) are all named again; an
 episode keeps the name that follows its code; subtitles and `.nfo` files sharing a
-video's name go with it. It changes nothing: bringing the files in line is a job of its
+video's name go with it, and a folder's TMDB id is kept. It changes nothing: bringing the files in line is a job of its
 own (the operator, 2026-12-22).
 
 ## Tests

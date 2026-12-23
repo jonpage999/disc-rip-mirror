@@ -1,8 +1,13 @@
 // Package naming builds the library's file names (the operator's listings
-// and defaults, 2026-12-22):
+// and defaults, 2026-12-22; the TMDB id, 2026-12-23 (Wed)):
 //
-//	Movies/<Title> (<Year>)/<Title> (<Year>).mkv
-//	TV Shows/<Show> (<Year>)/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv
+//	Movies/<Title> (<Year>) {tmdb-N}/<Title> (<Year>) {tmdb-N}.mkv
+//	TV Shows/<Show> (<Year>) {tmdb-N}/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.mkv
+//
+// The id is what Plex and Jellyfin match by, so no title is taken for
+// another; one typed in without TMDB has none. On an episode's own file
+// Jellyfin would read it as the episode's id, so a show's is on its folder
+// alone.
 //
 // A colon becomes " - "; / \ ? * " < > | and control characters are
 // dropped, so every name is valid on Windows too; a trailing dot or space
@@ -48,13 +53,21 @@ func Clean(s string) string {
 	return out
 }
 
+// WithID adds a TMDB id to a film's or a show's name; 0 is none.
+func WithID(name string, tmdb int) string {
+	if tmdb <= 0 {
+		return name
+	}
+	return fmt.Sprintf("%s {tmdb-%d}", name, tmdb)
+}
+
 // Movie is the movie's path beneath the Movies tree.
-func Movie(title string, year int) (string, error) {
+func Movie(title string, year, tmdb int) (string, error) {
 	t := Clean(title)
 	if t == "" || year < 1870 || year > 2200 {
 		return "", fmt.Errorf("a movie needs a title and a year: %q %d", title, year)
 	}
-	name := fmt.Sprintf("%s (%d)", t, year)
+	name := WithID(fmt.Sprintf("%s (%d)", t, year), tmdb)
 	return path.Join(name, name+".mkv"), nil
 }
 
@@ -63,6 +76,7 @@ func Movie(title string, year int) (string, error) {
 type Episode struct {
 	Show   string
 	Year   int
+	TMDB   int // the show's id; 0 when it isn't known
 	Season int
 	First  int
 	Last   int // 0 or First for a single episode
@@ -87,5 +101,5 @@ func (e Episode) Path() (string, error) {
 	if t := Clean(e.Title); t != "" {
 		file += " - " + t
 	}
-	return path.Join(series, fmt.Sprintf("Season %02d", e.Season), file+".mkv"), nil
+	return path.Join(WithID(series, e.TMDB), fmt.Sprintf("Season %02d", e.Season), file+".mkv"), nil
 }

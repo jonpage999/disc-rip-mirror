@@ -108,7 +108,7 @@ func TestTheDiscDBMatchUsed(t *testing.T) {
 		t.Error("the mark went when the answer was kept")
 	}
 	files, problems := Plan(mustLoad(t, s.dir), c, s.lib)
-	if len(problems) != 0 || len(files) != 1 || files[0].Name != "Un Film Français (2001)/Un Film Français (2001).mkv" {
+	if len(problems) != 0 || len(files) != 1 || files[0].Name != "Un Film Français (2001) {tmdb-77}/Un Film Français (2001) {tmdb-77}.mkv" {
 		t.Errorf("plan %+v %v", files, problems)
 	}
 	s.post("/job/"+jobName+"/choose", url.Values{"use-0": {"skip"}})

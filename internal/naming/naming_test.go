@@ -31,7 +31,7 @@ func TestClean(t *testing.T) {
 }
 
 func TestMovie(t *testing.T) {
-	got, err := Movie("101 Dalmatians", 1961)
+	got, err := Movie("101 Dalmatians", 1961, 0)
 	if err != nil || got != "101 Dalmatians (1961)/101 Dalmatians (1961).mkv" {
 		t.Errorf("%q %v", got, err)
 	}
@@ -39,9 +39,21 @@ func TestMovie(t *testing.T) {
 		title string
 		year  int
 	}{{"", 2000}, {"???", 2000}, {"Film", 0}} {
-		if _, err := Movie(bad.title, bad.year); err == nil {
+		if _, err := Movie(bad.title, bad.year, 0); err == nil {
 			t.Errorf("Movie(%q, %d) accepted", bad.title, bad.year)
 		}
+	}
+}
+
+// The id on a film's folder and file; on a show's folder and never its
+// episodes' files.
+func TestTheTMDBID(t *testing.T) {
+	if got, err := Movie("Titanic", 1997, 597); err != nil || got != "Titanic (1997) {tmdb-597}/Titanic (1997) {tmdb-597}.mkv" {
+		t.Errorf("%q %v", got, err)
+	}
+	e := Episode{Show: "NCIS", Year: 2003, TMDB: 4614, Season: 1, First: 4, Title: "The Immortals"}
+	if got, err := e.Path(); err != nil || got != "NCIS (2003) {tmdb-4614}/Season 01/NCIS (2003) - S01E04 - The Immortals.mkv" {
+		t.Errorf("%q %v", got, err)
 	}
 }
 
@@ -50,13 +62,13 @@ func TestEpisode(t *testing.T) {
 		e    Episode
 		want string
 	}{
-		{Episode{"Battlestar Galactica", 2003, 1, 1, 2, "Battlestar Galactica: The Miniseries"},
+		{Episode{"Battlestar Galactica", 2003, 0, 1, 1, 2, "Battlestar Galactica: The Miniseries"},
 			"Battlestar Galactica (2003)/Season 01/Battlestar Galactica (2003) - S01E01-E02 - Battlestar Galactica - The Miniseries.mkv"},
-		{Episode{"Battlestar Galactica", 2003, 0, 4, 5, "Razor"},
+		{Episode{"Battlestar Galactica", 2003, 0, 0, 4, 5, "Razor"},
 			"Battlestar Galactica (2003)/Season 00/Battlestar Galactica (2003) - S00E04-E05 - Razor.mkv"},
-		{Episode{"NCIS", 2003, 3, 7, 0, "Probie"}, "NCIS (2003)/Season 03/NCIS (2003) - S03E07 - Probie.mkv"},
-		{Episode{"NCIS", 2003, 3, 7, 7, ""}, "NCIS (2003)/Season 03/NCIS (2003) - S03E07.mkv"},
-		{Episode{"Show", 2010, 12, 105, 0, "x"}, "Show (2010)/Season 12/Show (2010) - S12E105 - x.mkv"},
+		{Episode{"NCIS", 2003, 0, 3, 7, 0, "Probie"}, "NCIS (2003)/Season 03/NCIS (2003) - S03E07 - Probie.mkv"},
+		{Episode{"NCIS", 2003, 0, 3, 7, 7, ""}, "NCIS (2003)/Season 03/NCIS (2003) - S03E07.mkv"},
+		{Episode{"Show", 2010, 0, 12, 105, 0, "x"}, "Show (2010)/Season 12/Show (2010) - S12E105 - x.mkv"},
 	} {
 		got, err := c.e.Path()
 		if err != nil || got != c.want {

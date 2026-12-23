@@ -6,7 +6,6 @@ header a { color: #fff; font-weight: bold; text-decoration: none; }
 main { padding: 1em; max-width: 1100px; }
 table { border-collapse: collapse; margin: .5em 0; }
 th, td { text-align: left; padding: .2em .6em; border-bottom: 1px solid #ddd; vertical-align: top; }
-tr.drop { color: #777; }
 section.title { border: 1px solid #ccc; background: #fff; padding: .5em 1em; margin: 1em 0; }
 [data-series] section.title { cursor: grab; }
 section.title.dragging { opacity: .5; }

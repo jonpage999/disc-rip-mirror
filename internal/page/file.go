@@ -12,35 +12,8 @@ import (
 
 	"disc-rip/internal/job"
 	"disc-rip/internal/makemkv"
-	"disc-rip/internal/tracks"
+	"disc-rip/internal/run"
 )
-
-const firstTrack = "the default audio: the first track"
-
-// FirstTrackGuessed says whether the job's title in slot i took its first
-// audio track as the default only because nothing better was known, and
-// the film's original language would pick another.
-func FirstTrackGuessed(res *job.Result, i int, lang string) bool {
-	t := res.Titles[i]
-	if lang == "" || t.Plan == nil || t.Status != "ripped" {
-		return false
-	}
-	var def *tracks.Choice
-	for k := range t.Plan.Keep {
-		if t.Plan.Keep[k].Default {
-			def = &t.Plan.Keep[k]
-		}
-	}
-	if def == nil || def.Why != firstTrack {
-		return false
-	}
-	title := discTitle(res, t.Index)
-	if title == nil {
-		return false
-	}
-	s, _, ok := tracks.Default(*title, tracks.Hint{DiscRank: -1, OriginalLang: lang})
-	return ok && s.Index != def.Stream.Index
-}
 
 func discTitle(res *job.Result, index int) *makemkv.Title {
 	for k := range res.Disc.Titles {
@@ -195,13 +168,13 @@ func readAnswer(path string) (answer, error) {
 	return a, nil
 }
 
-// File hands each planned file not yet moved to the host's filer, which
-// renames it into the outbox - never over a file that is there - then
+// File cuts each planned file not yet moved to its chosen tracks, then hands
+// them to the host's filer, which renames each into the outbox - never over a file that is there - then
 // records what was filed and removes what is left of the job (its rips, previews, a Blu-ray's backup),
 // keeping only its summary, choices and record. A failure stops at that
 // file: the files moved before it stay filed, and the next filing goes on
 // from there.
-func File(ctx context.Context, res *job.Result, plan []Filing, h Handoff, now time.Time, log func(string, ...any)) error {
+func File(ctx context.Context, r run.Runner, res *job.Result, plan []Filing, h Handoff, now time.Time, say func(string), log func(string, ...any)) error {
 	prog := loadProgress(res.Dir)
 	name := filepath.Base(res.Dir)
 	planFile := filepath.Join(h.Dir, name+".plan")
@@ -250,6 +223,17 @@ func File(ctx context.Context, res *job.Result, plan []Filing, h Handoff, now ti
 		if _, err := os.Stat(planFile); err == nil {
 			log("==> an earlier plan is still with the filer - waiting for its answer")
 		} else {
+			for i, f := range pending {
+				from, err := cut(ctx, r, f, func(what string) {
+					log("==> %s", what)
+					say(fmt.Sprintf("filing: %s (file %d of %d)", what, i+1, len(pending)))
+				})
+				if err != nil {
+					return fmt.Errorf("title %d's tracks: %w", f.Index, err)
+				}
+				pending[i].From = from
+			}
+			say("filing: moving the files")
 			b, err := h.planLines(name, pending)
 			if err != nil {
 				return err

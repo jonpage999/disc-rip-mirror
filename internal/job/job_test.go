@@ -27,8 +27,6 @@ const filmLength = time.Hour + 52*time.Minute + 7*time.Second
 
 var raw = []string{"video:und", "audio:fre", "audio:fre", "audio:eng", "audio:eng", "audio:ger",
 	"subtitles:eng", "subtitles:fre", "subtitles:eng", "subtitles:fre", "subtitles:ger"}
-var filtered = []string{"video:und", "audio:fre:d", "audio:fre", "audio:eng", "audio:eng",
-	"subtitles:eng", "subtitles:eng:f", "subtitles:fre:f"}
 
 type scene struct {
 	t      *testing.T
@@ -62,15 +60,8 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 		return nil, nil, true
 	case strings.HasPrefix(line, "mkvmerge -J ") && strings.HasSuffix(line, "t01.mkv"):
 		return jsonTracks(time.Minute+58*time.Second, "video:und", "audio:eng"), nil, true
-	case strings.HasPrefix(line, "mkvmerge -J ") && strings.HasSuffix(line, "/titles/title01.mkv"):
-		return jsonTracks(time.Minute+58*time.Second, "video:und", "audio:eng:d"), nil, true
 	case strings.HasPrefix(line, "mkvmerge -J ") && strings.Contains(line, "/raw/"):
 		return s.rawJ, nil, true
-	case strings.HasPrefix(line, "mkvmerge -J ") && strings.Contains(line, "/titles/"):
-		return jsonTracks(filmLength, filtered...), nil, true
-	case strings.HasPrefix(line, "mkvmerge -o "):
-		os.WriteFile(f[2], []byte("filtered"), 0o644)
-		return nil, nil, true
 	}
 	return nil, nil, false
 }
@@ -84,8 +75,8 @@ func (s *scene) run() (*Result, error) {
 }
 
 // A Blu-ray end to end: backed up, the tray opened, the film and its
-// short trailer ripped and filtered, the summary written,
-// the raw rip and its folder gone.
+// short trailer ripped with every track, the summary written with what the
+// disc says of its default audio, the raw folder gone.
 func TestAJobEndToEnd(t *testing.T) {
 	s := newScene(t)
 	res, err := s.run()
@@ -107,10 +98,10 @@ func TestAJobEndToEnd(t *testing.T) {
 	}
 	var back Result
 	b, err := os.ReadFile(filepath.Join(dir, "summary.json"))
-	if err != nil || json.Unmarshal(b, &back) != nil || len(back.Titles) != 2 {
+	if err != nil || json.Unmarshal(b, &back) != nil || len(back.Titles) != 2 || back.Titles[0].Hint == nil || back.Titles[0].Hint.DiscRank != -1 {
 		t.Errorf("summary %v %s", err, b)
 	}
-	order := []string{"info disc:0", "backup disc:0", "eject /dev/sr1", "info file:", "mkv file:", "mkvmerge -J", "mkvmerge -o", "mkvmerge -J", "mkv file:", "mkvmerge -J", "mkvmerge -o", "mkvmerge -J"}
+	order := []string{"info disc:0", "backup disc:0", "eject /dev/sr1", "info file:", "mkv file:", "mkvmerge -J", "mkv file:", "mkvmerge -J"}
 	if len(s.fake.Calls) != len(order) {
 		t.Fatalf("calls %q", s.fake.Calls)
 	}
@@ -127,7 +118,7 @@ func TestAJobEndToEnd(t *testing.T) {
 // Too little room: refused before anything is written, the disc left in.
 func TestRefusedWithoutRoom(t *testing.T) {
 	s := newScene(t)
-	s.free = 100 * gib // 50 disc + 29.3 film x2 + 50 kept free > 100
+	s.free = 100 * gib // 50 disc + 29.3 film + 50 kept free > 100
 	_, err := s.run()
 	if err == nil || !strings.Contains(err.Error(), "GiB free") {
 		t.Fatalf("err %v", err)
@@ -153,20 +144,25 @@ func TestABackupWithoutADiscStructureStops(t *testing.T) {
 	}
 }
 
-// A rip that doesn't line up with its title fails that title alone, said,
-// with no file left.
-func TestAMismatchedRipFailsTheTitle(t *testing.T) {
+// A rip whose tracks don't line up with its title is kept, saying that
+// its tracks can't be chosen; one the wrong length fails, with no file.
+func TestAMismatchedRip(t *testing.T) {
 	s := newScene(t)
 	s.rawJ = jsonTracks(filmLength, raw[:5]...)
 	res, err := s.run()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(res.Titles[0].Status, "FAIL: the rip has 5 tracks") || res.Titles[0].File != "" || res.Failed() != 1 {
-		t.Errorf("%+v", res.Titles[0])
+	if n := res.Titles[0]; n.Status != "ripped" || !exists(n.File) || !strings.HasPrefix(n.Note, "its tracks can't be chosen: the rip has 5 tracks") {
+		t.Errorf("%+v", n)
 	}
-	if exists(filepath.Join(res.Dir, "titles", "title00.mkv")) {
-		t.Error("a file is left")
+	s = newScene(t)
+	s.rawJ = jsonTracks(time.Hour, raw...)
+	if res, err = s.run(); err != nil {
+		t.Fatal(err)
+	}
+	if n := res.Titles[0]; !strings.HasPrefix(n.Status, "FAIL: 1h0m0s long") || n.File != "" || exists(filepath.Join(res.Dir, "titles", "title00.mkv")) {
+		t.Errorf("%+v", n)
 	}
 }
 
@@ -214,9 +210,6 @@ func dvdScene(t *testing.T, wrote map[string]time.Duration, ripErr error) *scene
 		}
 		if strings.HasPrefix(line, "mkvmerge -J ") {
 			name := filepath.Base(f[2])
-			if strings.Contains(line, "/titles/") {
-				return jsonTracks(map[string]time.Duration{"title00.mkv": wrote["C1_t00.mkv"], "title01.mkv": wrote["C2_t01.mkv"]}[name], "video:und", "audio:eng:d"), nil, true
-			}
 			if name == "D1_t02.mkv" {
 				return jsonTracks(wrote[name], "video:und"), nil, true
 			}
@@ -228,8 +221,8 @@ func dvdScene(t *testing.T, wrote map[string]time.Duration, ripErr error) *scene
 }
 
 // A DVD: no backup; every title ripped from the disc in one MakeMKV run,
-// however short, none taken for a repeat; a title the track rule can't be
-// applied to kept as MakeMKV wrote it; the tray opened at the end.
+// however short, none taken for a repeat, each kept as MakeMKV wrote it;
+// the tray opened at the end.
 func TestADVDIsRippedFromTheDisc(t *testing.T) {
 	s := dvdScene(t, map[string]time.Duration{"C1_t00.mkv": 42*time.Minute + 27*time.Second, "C2_t01.mkv": 42*time.Minute + 32*time.Second, "D1_t02.mkv": 11 * time.Second}, nil)
 	res, err := s.run()
@@ -244,11 +237,13 @@ func TestADVDIsRippedFromTheDisc(t *testing.T) {
 			t.Errorf("title %d: no file %q", tt.Index, tt.File)
 		}
 	}
-	if n := res.Titles[1]; n.Plan == nil || n.Note != "" {
-		t.Errorf("three seconds over what MakeMKV listed, the track rule still applies: %+v", n)
+	for _, n := range res.Titles {
+		if n.Note != "" {
+			t.Errorf("title %d: %q", n.Index, n.Note)
+		}
 	}
-	if n := res.Titles[2]; n.Plan != nil || !strings.HasPrefix(n.Note, "every track kept: ") {
-		t.Errorf("the silent clip: %+v", n)
+	if strings.Contains(strings.Join(s.fake.Calls, "\n"), "mkvmerge -o") {
+		t.Error("tracks cut at the rip")
 	}
 	if exists(filepath.Join(res.Dir, "raw")) || exists(filepath.Join(res.Dir, "backup")) {
 		t.Error("a raw or backup folder is left")

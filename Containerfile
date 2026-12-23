@@ -3,7 +3,8 @@
 # from source, makemkv-bin's prebuilt makemkvcon - a glibc binary, so a
 # Debian base; each tarball checked against its SHA-256, read 2026-12-22),
 # mkvtoolnix's mkvmerge, and disc-rip. --target page is video-import's, with
-# no MakeMKV in it: ffmpeg (the page's stills and clips), git (TheDiscDB's
+# no MakeMKV in it: ffmpeg (the page's stills and clips), mkvmerge (the
+# tracks not kept cut from a file), git (TheDiscDB's
 # data, fetched weekly by disc-rip thediscdb refresh), and disc-rip.
 # apt reaches Debian over HTTPS alone - the service's network allows the
 # internet on 443, never 80 - with the CA bundle from the Go stage, as
@@ -47,10 +48,10 @@ COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates
 RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
     echo 'Acquire::https::CAInfo "/etc/ssl/certs/ca-certificates.crt";' > /etc/apt/apt.conf.d/90https-ca && \
     apt-get update && apt-get install -y --no-install-recommends \
-      ffmpeg git ca-certificates && \
+      ffmpeg git mkvtoolnix ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=go /out/disc-rip /usr/local/bin/disc-rip
-RUN command -v ffmpeg git disc-rip
+RUN command -v ffmpeg git mkvmerge disc-rip
 ENTRYPOINT ["/usr/local/bin/disc-rip"]
 
 FROM docker.io/library/debian:trixie-20261218-slim AS rip

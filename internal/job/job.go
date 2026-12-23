@@ -1,7 +1,7 @@
 // Package job is one disc, start to end, before anything is chosen or
 // filed: every title ripped - a DVD's straight from the disc, a Blu-ray's
-// from a backup of it - and filtered to the operator's track rule, the tray
-// opened, and a summary written beside them. Choosing and filing come
+// from a backup of it - with every track on it, the tray opened, and a
+// summary written beside them. Choosing titles and tracks, and filing, come
 // after, from the summary.
 package job
 
@@ -53,11 +53,12 @@ type Title struct {
 	Index    int           `json:"index"`
 	Duration time.Duration `json:"duration"`
 	Status   string        `json:"status"` // ripped, FAIL: ...
-	// Note is why a ripped title has every track MakeMKV wrote and no
-	// plan: the track rule couldn't be applied to it.
-	Note string       `json:"note,omitempty"`
-	File string       `json:"file,omitempty"`
-	Plan *tracks.Plan `json:"plan,omitempty"`
+	// Note is why a ripped title's tracks can't be chosen.
+	Note string `json:"note,omitempty"`
+	File string `json:"file,omitempty"`
+	// Hint is what the disc says of its default audio, for the page's
+	// track rule; nil when it says nothing.
+	Hint *tracks.Hint `json:"hint,omitempty"`
 }
 
 // Result is the job's summary, written as summary.json in its folder.
@@ -119,20 +120,17 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading the disc: %w", err)
 	}
-	var longest, total uint64
+	var total uint64
 	for _, t := range disc.Titles {
 		total += uint64(t.Bytes)
-		longest = max(longest, uint64(t.Bytes))
 	}
 	if len(disc.Titles) == 0 {
 		return nil, fmt.Errorf("MakeMKV found no titles on the disc")
 	}
-	// A DVD's titles are all on the disk as MakeMKV wrote them before the
-	// first is filtered.
 	bluray := strings.Contains(disc.Type, "Blu-ray")
-	need := 2*total + c.Reserve
+	need := total + c.Reserve
 	if bluray {
-		need = capacity + total + longest + c.Reserve
+		need = capacity + total + c.Reserve
 	}
 	free, err := c.Free(c.Work)
 	if err != nil {
@@ -178,11 +176,14 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	hints := Hints(backup, disc, c.OriginalLang, c.logf)
 	for _, t := range disc.Titles {
 		tr := Title{Index: t.Index, Duration: t.Duration, Status: "ripped"}
-		tr.File, tr.Plan, err = ripTitle(ctx, r, c, res.Dir, backup, t, tracks.Choose(t, hints[t.Index]))
-		if err != nil {
-			tr.Status, tr.File = "FAIL: "+err.Error(), ""
+		if h, ok := hints[t.Index]; ok {
+			tr.Hint = &h
 		}
-		c.logf("    title %d (%s): %s", t.Index, t.Duration, tr.Status)
+		tr.File, tr.Note, err = ripTitle(ctx, r, c, res.Dir, backup, t)
+		if err != nil {
+			tr.Status = "FAIL: " + err.Error()
+		}
+		c.logf("    title %d (%s): %s", t.Index, t.Duration, tr.line())
 		res.Titles = append(res.Titles, tr)
 	}
 	os.Remove(raw)
@@ -198,7 +199,7 @@ func eject(c Config) {
 }
 
 // ripDisc rips a DVD's titles straight from it, all in one MakeMKV run - it
-// takes a minute to open the disc each time - then filters each.
+// takes a minute to open the disc each time.
 func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, disc *makemkv.Disc, raw string) error {
 	res.Disc = disc
 	c.logf("==> ripping all %d titles of %s (%s) to %s", len(disc.Titles), disc.Volume, disc.Type, raw)
@@ -208,10 +209,12 @@ func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, disc *mak
 	}
 	for _, t := range disc.Titles {
 		tr := Title{Index: t.Index, Duration: t.Duration, Status: "ripped"}
-		hint := tracks.Hint{DiscRank: -1, OriginalLang: c.OriginalLang}
+		if c.OriginalLang != "" {
+			tr.Hint = &tracks.Hint{DiscRank: -1, OriginalLang: c.OriginalLang}
+		}
 		var err error
-		if tr.File, tr.Plan, tr.Note, err = keepTitle(ctx, r, res.Dir, raw, t, tracks.Choose(t, hint)); err != nil {
-			tr.Status, tr.File = "FAIL: "+err.Error(), ""
+		if tr.File, tr.Note, err = keepTitle(ctx, r, res.Dir, raw, t); err != nil {
+			tr.Status = "FAIL: " + err.Error()
 		}
 		c.logf("    title %d (%s): %s", t.Index, t.Duration, tr.line())
 		res.Titles = append(res.Titles, tr)
@@ -222,13 +225,14 @@ func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, disc *mak
 	return write(res)
 }
 
-// keepTitle filters a title MakeMKV wrote to the plan; when that can't be
-// done, the title is kept as MakeMKV wrote it, and why is returned. An error
-// is a title that wasn't ripped whole.
-func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Title, plan tracks.Plan) (string, *tracks.Plan, string, error) {
+// keepTitle checks the file MakeMKV wrote for a title and moves it into
+// titles/ whole: which tracks to drop is chosen later, on the page. A note
+// says why they can't be, when the file's tracks don't line up with the
+// title's streams. An error is a title that wasn't ripped whole.
+func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Title) (string, string, error) {
 	in := filepath.Join(raw, t.OutputFile)
 	if t.OutputFile == "" || !exists(in) {
-		return "", nil, "", fmt.Errorf("MakeMKV wrote no %q", t.OutputFile)
+		return "", "", fmt.Errorf("MakeMKV wrote no %q", t.OutputFile)
 	}
 	f, err := mkvmerge.Identify(ctx, r, in)
 	if err == nil {
@@ -236,20 +240,17 @@ func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Tit
 	}
 	if err != nil {
 		os.Remove(in)
-		return "", nil, "", err
+		return "", "", err
 	}
-	if err = plan.Check(); err == nil {
-		var out string
-		if out, err = filter(ctx, r, dir, in, t, f, plan); err == nil {
-			os.Remove(in)
-			return out, &plan, "", nil
-		}
+	note := ""
+	if err := mkvmerge.Match(t, f); err != nil {
+		note = "its tracks can't be chosen: " + err.Error()
 	}
 	out := titleFile(dir, t)
-	if e := os.Rename(in, out); e != nil {
-		return "", nil, "", e
+	if err := os.Rename(in, out); err != nil {
+		return "", "", err
 	}
-	return out, nil, "every track kept: " + err.Error(), nil
+	return out, note, nil
 }
 
 func titleFile(dir string, t makemkv.Title) string {
@@ -263,51 +264,14 @@ func (t Title) line() string {
 	return t.Status
 }
 
-func ripTitle(ctx context.Context, r run.Runner, c Config, dir, backup string, t makemkv.Title, plan tracks.Plan) (string, *tracks.Plan, error) {
-	if err := plan.Check(); err != nil {
-		return "", nil, err
-	}
+func ripTitle(ctx context.Context, r run.Runner, c Config, dir, backup string, t makemkv.Title) (string, string, error) {
 	raw := filepath.Join(dir, "raw")
 	c.logf("==> ripping title %d (%s)", t.Index, t.Duration)
 	if _, err := r.Run(ctx, "makemkvcon", "-r", "--cache=16", everything, "mkv", "file:"+backup, fmt.Sprint(t.Index), raw); err != nil {
-		return "", nil, err
+		os.Remove(filepath.Join(raw, t.OutputFile))
+		return "", "", err
 	}
-	in := filepath.Join(raw, t.OutputFile)
-	defer os.Remove(in)
-	if t.OutputFile == "" || !exists(in) {
-		return "", nil, fmt.Errorf("MakeMKV wrote no %q", t.OutputFile)
-	}
-	f, err := mkvmerge.Identify(ctx, r, in)
-	if err != nil {
-		return "", nil, err
-	}
-	out, err := filter(ctx, r, dir, in, t, f, plan)
-	if err != nil {
-		return "", nil, err
-	}
-	return out, &plan, nil
-}
-
-// filter writes the title from in, MakeMKV's file f, with the plan's tracks
-// alone, checked after; nothing is left of one that fails.
-func filter(ctx context.Context, r run.Runner, dir, in string, t makemkv.Title, f mkvmerge.File, plan tracks.Plan) (string, error) {
-	if err := mkvmerge.Match(t, f); err != nil {
-		return "", err
-	}
-	out := titleFile(dir, t)
-	if _, err := r.Run(ctx, "mkvmerge", mkvmerge.Args(plan, in, out)...); err != nil {
-		os.Remove(out)
-		return "", err
-	}
-	g, err := mkvmerge.Identify(ctx, r, out)
-	if err == nil {
-		err = mkvmerge.Check(plan, t.Duration, g)
-	}
-	if err != nil {
-		os.Remove(out)
-		return "", err
-	}
-	return out, nil
+	return keepTitle(ctx, r, dir, raw, t)
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }

@@ -156,3 +156,14 @@ func CheckLength(want time.Duration, f File) error {
 	}
 	return nil
 }
+
+// Already says whether a file is as the plan would write it: the same
+// tracks, marked the same. It can be filed as it is.
+func Already(p tracks.Plan, want time.Duration, f File) bool {
+	for _, tr := range f.Tracks {
+		if tr.Type == "subtitles" && tr.Properties.Default {
+			return false
+		}
+	}
+	return len(p.Drop) == 0 && Check(p, want, f) == nil
+}

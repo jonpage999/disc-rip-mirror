@@ -8,7 +8,7 @@ are video-import's; moving files into the libraries is video-ingest's, with no c
 ## What it does today
 
 - `internal/makemkv` reads `makemkvcon -r info`: the disc, its titles and their streams.
-- `internal/tracks` chooses each title's streams by the operator's rule: the video; every
+- `internal/tracks` suggests which of each title's streams to keep, by the operator's rule: the video; every
   English audio track, commentary included; the disc's default audio track (its first),
   always, kept as the default; every English subtitle; forced subtitles in English and in the
   default audio's language, kept as forced. An HD track's core (AC3 or DTS) goes with it, so a player that can't
@@ -27,10 +27,10 @@ are video-import's; moving files into the libraries is video-ingest's, with no c
 
 - `disc-rip run` (`internal/job`) rips a disc: every title, however short, none skipped. A
   DVD's come straight from the disc in one MakeMKV run, with no backup; a Blu-ray's from a
-  folder backup, not yet tried on a real one. Each is cut to the track rule; one it can't be
-  applied to (a clip with no audio) keeps every track, and says so. From a DVD's disc its
-  own default-audio command isn't read, so the original language or the first track is
-  used, and TheDiscDB can't be asked, which needs the disc's files.
+  folder backup, not yet tried on a real one. Each keeps every track on the disc (operator,
+  2026-12-23 (Wed)): which to drop is chosen on the page. From a DVD's disc its own
+  default-audio command isn't read, so the original language or the first track is
+  suggested, and TheDiscDB can't be asked, which needs the disc's files.
 
 ## The page
 
@@ -47,15 +47,21 @@ page ends it. A form posted from another site is refused, the login's included.
   choice`, `busy: ...`, `filed`, `nothing ripped`.
 - A disc's page: what it is - found on TMDB (`TMDB_TOKEN`, TMDB's API read access
   token, sent as a header) or typed in - then one section per title with its source,
-  length, chapters, size, segments, status and track plan, six stills and a 20-second
+  length, chapters, size, segments and status, six stills and a 20-second
   clip (made by ffmpeg when first asked for, one at a time, kept until filing).
 - Each title is used as the film, an episode (season, number, a last number for two in
   one file, its name - TMDB's when left blank) or skipped. The page suggests, marked
   `suggested` until saved: for a film the longest title; for a series the titles within
   a fifth of the commonest length, numbered on from the operator's last.
+- **Tracks**: each title lists every track on the disc, ticked as the rule has it (its
+  default audio following the film's original language once that is known). Tick others,
+  pick the default audio, mark forced subtitles; saved as it was, a title goes on
+  following the rule. A choice needs a video track, an audio track and a kept default
+  (never an HD track's core), or it can't be filed. Filing then writes the title again
+  with `mkvmerge`, those tracks alone, checked after, and files that; one with nothing to
+  change is filed as it is. The rip itself stays until the whole disc is filed.
 - Flagged, as WARNING lines: a title the same length as another with its segments in
-  another order (a decoy, or another cut); a title whose default audio is only its first
-  track (the disc set none) where the film's original language would pick another.
+  another order (a decoy, or another cut).
 - **Episode order by dragging** (`static/order.js`, a series disc): a title dropped on
   another moves there, and the episodes are numbered again in the page's order from the
   lowest, within each season; a renumbered episode's name is cleared, so saving fills
@@ -118,6 +124,6 @@ own (the operator, 2026-12-22).
 
 `Containerfile` builds two, on Debian trixie. The default is video-rip's: MakeMKV 2.1
 (makemkv-oss 2.1.1 from source, makemkv-bin 2.1.0's `makemkvcon`, each tarball checked by
-SHA-256), mkvmerge and disc-rip. `--target page` is video-import's: ffmpeg, git and
-disc-rip, no MakeMKV. Building the first accepts MakeMKV's EULA; the operator holds a
+SHA-256), mkvmerge and disc-rip. `--target page` is video-import's: ffmpeg,
+mkvmerge, git and disc-rip, no MakeMKV. Building the first accepts MakeMKV's EULA; the operator holds a
 purchased licence, and the key comes from the service's secrets at run time.

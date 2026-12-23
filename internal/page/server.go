@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -201,6 +202,15 @@ func (s *Server) start(name, what string, work func(ctx context.Context) (string
 	return true
 }
 
+// busy says how far a job's work has got.
+func (s *Server) busy(name, what string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st := s.state[name]; st != nil && st.Busy != "" {
+		st.Busy = what
+	}
+}
+
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.ExecuteTemplate(w, name, data); err != nil {
@@ -262,6 +272,14 @@ type titleRow struct {
 	Chapters int
 	Choice   TitleChoice
 	Flags    []string
+	// Tracks are the title's, each marked as its plan has it; none when
+	// they can't be chosen, KeepAll saying why. TrackErr is what is wrong
+	// with the operator's choice.
+	Tracks   []trackRow
+	KeepAll  string
+	TrackErr string
+	Yours    bool // the tracks are the operator's choice, not the rule's
+	Kept     int
 	// Pairs is TheDiscDB's record of the title in each match, by the
 	// match's place in the list; nil where it has none.
 	Pairs []*discdb.Title
@@ -306,6 +324,16 @@ func (s *Server) view(r *http.Request, res *job.Result, c *Choices) jobView {
 			row.Source, row.Segments, row.Bytes, row.Chapters = d.SourceFile, strings.Join(d.Segments, ","), d.Bytes, d.Chapters
 			if row.Source == "" {
 				row.Source = "title " + d.Original
+			}
+			if t.Status == "ripped" {
+				p, why, err := TrackPlan(res, t, c)
+				row.KeepAll = why
+				if err != nil {
+					row.TrackErr = err.Error()
+				}
+				if p != nil {
+					row.Tracks, row.Kept, row.Yours = trackRows(*d, *p), len(p.Keep), row.Choice.Tracks != nil
+				}
 			}
 		}
 		v.Titles = append(v.Titles, row)
@@ -429,6 +457,7 @@ func (s *Server) choose(w http.ResponseWriter, r *http.Request) {
 				ch.Last = 0
 			}
 		}
+		ch.Tracks = s.formTracks(r.Form, res, t, c)
 		// TheDiscDB's answer kept as it was stays marked as its.
 		if old := c.Titles[t.Index]; old.Matched && old.Use == ch.Use && old.Season == ch.Season &&
 			old.First == ch.First && old.Last == ch.Last {
@@ -446,6 +475,36 @@ func (s *Server) choose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.back(w, r, res, "")
+}
+
+// formTracks is a title's track choice from the form: nil when it is what
+// the rule picks, so a title left alone follows the rule once the film's
+// original language is known. A form without the title's tracks changes
+// nothing.
+func (s *Server) formTracks(form url.Values, res *job.Result, t job.Title, c *Choices) *TrackChoice {
+	d := discTitle(res, t.Index)
+	if form.Get(fmt.Sprintf("tracks-%d", t.Index)) == "" || d == nil {
+		return c.Titles[t.Index].Tracks
+	}
+	nums := func(k string) []int {
+		var out []int
+		for _, v := range form[fmt.Sprintf("%s-%d", k, t.Index)] {
+			if n, err := strconv.Atoi(v); err == nil {
+				out = append(out, n)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	ch := TrackChoice{Keep: nums("keep"), Default: -1, Forced: nums("forced")}
+	if def := nums("default"); len(def) > 0 {
+		ch.Default = def[0]
+	}
+	rule := asChoice(rulePlan(t, *d, c.OriginalLang))
+	if slices.Equal(ch.Keep, rule.Keep) && ch.Default == rule.Default && slices.Equal(ch.Forced, rule.Forced) {
+		return nil
+	}
+	return &ch
 }
 
 // fillNames gives each episode with no name TMDB's, fetching the seasons
@@ -527,8 +586,9 @@ func (s *Server) file(w http.ResponseWriter, r *http.Request) {
 		s.back(w, r, res, "/review")
 		return
 	}
-	s.start(filepath.Base(res.Dir), "filing", func(ctx context.Context) (string, error) {
-		if err := File(ctx, res, plan, s.handoff(), s.Now(), s.logf); err != nil {
+	name := filepath.Base(res.Dir)
+	s.start(name, "filing", func(ctx context.Context) (string, error) {
+		if err := File(ctx, s.Runner, res, plan, s.handoff(), s.Now(), func(what string) { s.busy(name, what) }, s.logf); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("filed %d file(s)", len(plan)), nil

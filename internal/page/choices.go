@@ -1,5 +1,5 @@
 // Package page is the web page where ripped discs are organised: one row
-// per title with its track plan, frames and a short clip to tell titles
+// per title with its tracks to keep, frames and a short clip to tell titles
 // apart, the film or series found on TMDB, each title marked as the film,
 // an episode or skipped, and - once the operator has read the list of
 // files it will write - the files moved into the outbox under the names
@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"disc-rip/internal/job"
+	"disc-rip/internal/makemkv"
 	"disc-rip/internal/naming"
 	"disc-rip/internal/tmdb"
+	"disc-rip/internal/tracks"
 )
 
 // What a title is used as.
@@ -56,6 +58,8 @@ type TitleChoice struct {
 	// Matched is an answer set from TheDiscDB's record of the disc; it
 	// stays while the operator keeps it.
 	Matched bool `json:"matched,omitempty"`
+	// Tracks is the operator's own choice of tracks; nil keeps the rule's.
+	Tracks *TrackChoice `json:"tracks,omitempty"`
 }
 
 func choicesPath(dir string) string { return filepath.Join(dir, "choices.json") }
@@ -199,8 +203,7 @@ func episodeLength(titles []job.Title) time.Duration {
 
 // Flags says what is odd about each title, as words: a title playing the
 // same length as another with its segments in a different order (a decoy
-// playlist, or the film's other cut), and a default audio the disc didn't
-// set, where the film's original language would pick another track.
+// playlist, or the film's other cut).
 func Flags(res *job.Result, c *Choices) map[int][]string {
 	out := map[int][]string{}
 	for _, a := range res.Disc.Titles {
@@ -219,12 +222,6 @@ func Flags(res *job.Result, c *Choices) map[int][]string {
 			}
 		}
 	}
-	for i, t := range res.Titles {
-		if FirstTrackGuessed(res, i, c.OriginalLang) {
-			out[t.Index] = append(out[t.Index], fmt.Sprintf(
-				"the disc sets no default audio, so the first track is the default; the film's original language (%s) has another track", c.OriginalLang))
-		}
-	}
 	return out
 }
 
@@ -235,6 +232,9 @@ type Filing struct {
 	To    string `json:"to"`
 	Tree  string `json:"tree"` // the library, "Movies" or "TV Shows"
 	Name  string `json:"name"` // the path beneath it
+	// Tracks is what the file keeps; nil keeps all of them.
+	Tracks *tracks.Plan `json:"tracks,omitempty"`
+	title  makemkv.Title
 }
 
 // Libraries are where filed titles go: the outbox's folder for each
@@ -245,7 +245,7 @@ type Libraries struct {
 }
 
 // Plan is every file the choices will write, and what stops them being
-// written: a title with no name, two titles to one name, a file the
+// written: a title with no name, tracks that can't be what was chosen, two titles to one name, a file the
 // outbox already has, a film job with more than one title as the film.
 func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 	var out []Filing
@@ -301,7 +301,16 @@ func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 			problems = append(problems, fmt.Sprintf("title %d: the outbox already has %s/%s - it is never overwritten", t.Index, tree, rel))
 			continue
 		}
-		out = append(out, Filing{Index: t.Index, From: t.File, To: to, Tree: tree, Name: rel})
+		keep, _, err := TrackPlan(res, t, c)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("title %d: %v", t.Index, err))
+			continue
+		}
+		f := Filing{Index: t.Index, From: t.File, To: to, Tree: tree, Name: rel, Tracks: keep}
+		if d := discTitle(res, t.Index); d != nil {
+			f.title = *d
+		}
+		out = append(out, f)
 	}
 	if movies > 1 {
 		problems = append(problems, fmt.Sprintf("%d titles are marked as the film; one is", movies))

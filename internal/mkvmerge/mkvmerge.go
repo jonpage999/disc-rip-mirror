@@ -24,6 +24,9 @@ type Track struct {
 		Language string `json:"language"`
 		Default  bool   `json:"default_track"`
 		Forced   bool   `json:"forced_track"`
+		// Duration is the track's own, HH:MM:SS.fraction, by the
+		// statistics whoever wrote the file left; "" without them.
+		Duration string `json:"tag_duration"`
 	} `json:"properties"`
 }
 
@@ -185,6 +188,19 @@ func CheckLength(want time.Duration, f File) error {
 		return fmt.Errorf("%s long, the title %s", f.Duration().Round(time.Second), want)
 	}
 	return nil
+}
+
+// TrackLengths says each track's own length, for a file whose length is
+// odd: a subtitle shown past the end makes the file longer, not the film.
+func (f File) TrackLengths() string {
+	var out []string
+	for _, t := range f.Tracks {
+		if t.Properties.Duration != "" {
+			length, _, _ := strings.Cut(t.Properties.Duration, ".")
+			out = append(out, fmt.Sprintf("%d %s %s %s", t.ID, t.Type, t.Properties.Language, length))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // Already says whether a file is as the plan would write it: the same

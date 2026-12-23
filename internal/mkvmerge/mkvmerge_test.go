@@ -154,3 +154,17 @@ func TestJoinArgs(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
+
+// Each track's own length, as mkvmerge -J gives it.
+func TestTrackLengths(t *testing.T) {
+	r := &run.Fake{On: func(string) ([]byte, error, bool) {
+		return []byte(`{"container":{"recognized":true,"properties":{"duration":1}},"tracks":[
+			{"id":0,"type":"video","properties":{"language":"und","tag_duration":"01:43:02.176000000"}},
+			{"id":1,"type":"audio","properties":{"language":"eng"}},
+			{"id":2,"type":"subtitles","properties":{"language":"eng","tag_duration":"01:43:34.000000000"}}]}`), nil, true
+	}}
+	f, err := Identify(context.Background(), r, "x")
+	if got := f.TrackLengths(); err != nil || got != "0 video und 01:43:02, 2 subtitles eng 01:43:34" {
+		t.Errorf("%q %v", got, err)
+	}
+}

@@ -197,3 +197,26 @@ func TestVersions(t *testing.T) {
 		}
 	}
 }
+
+// Forgetting a rip that stopped keeps the titles it had finished.
+func TestForgettingKeepsFinishedTitles(t *testing.T) {
+	s := waiting(t, film3)
+	res, err := job.LoadListed(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(s.dir, "titles", "title00.mkv")
+	os.MkdirAll(filepath.Dir(file), 0o755)
+	os.WriteFile(file, []byte("a film"), 0o644)
+	res.Titles = []job.Title{{Index: 0, Status: "ripped", File: file}}
+	b, _ := json.Marshal(res)
+	os.WriteFile(filepath.Join(s.dir, "partial.json"), b, 0o644)
+	s.srv.Now = func() time.Time { return time.Now().Add(time.Hour) }
+	s.post("/job/"+jobName+"/forget", url.Values{})
+	if back, err := job.Load(s.dir); err != nil || back.Ripped() != 1 {
+		t.Errorf("%v %+v", err, back)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Error(err)
+	}
+}

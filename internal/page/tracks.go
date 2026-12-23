@@ -170,7 +170,7 @@ func cut(ctx context.Context, r run.Runner, f Filing, say func(string)) (string,
 	if err := mkvmerge.Match(f.title, in); err != nil {
 		return "", err
 	}
-	if mkvmerge.Already(*f.Tracks, f.title.Duration, in) {
+	if mkvmerge.Already(*f.Tracks, in.Duration(), in) {
 		return f.From, nil
 	}
 	base := filepath.Join(filepath.Dir(f.From), fmt.Sprintf("cut%02d", f.Index))
@@ -187,7 +187,7 @@ func cut(ctx context.Context, r run.Runner, f Filing, say func(string)) (string,
 	if err == nil {
 		var g mkvmerge.File
 		if g, err = mkvmerge.Identify(ctx, r, out); err == nil {
-			err = mkvmerge.Check(*f.Tracks, f.title.Duration, g)
+			err = mkvmerge.Check(*f.Tracks, in.Duration(), g)
 		}
 	}
 	var b []byte

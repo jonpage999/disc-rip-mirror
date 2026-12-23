@@ -238,6 +238,11 @@ func (s *Server) forget(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusConflict, "video-rip still has this disc")
 		return
 	}
+	// Its finished titles are kept, and the disc is one to organise.
+	if job.Recover(res.Dir) {
+		s.back(w, r, res, "")
+		return
+	}
 	if err := os.RemoveAll(res.Dir); err != nil {
 		s.fail(w, http.StatusInternalServerError, "%v", err)
 		return

@@ -22,6 +22,7 @@ const (
 	picksFile    = "picks.json"
 	progressFile = "progress.json"
 	summaryFile  = "summary.json"
+	partialFile  = "partial.json" // the summary so far, after each title
 )
 
 // beat is how often a rip renews progress.json; Stale is the age at which
@@ -207,8 +208,31 @@ func keepBeating(dir string, every time.Duration) (stop func()) {
 	return func() { close(done); <-ended }
 }
 
-// sweep removes what a rip that died left: a folder with a disc's list and
-// no summary. One rip runs at a time, so none of them is alive.
+// Recover makes a rip that died the disc it had got to: its finished titles
+// kept, to be organised. False when it had finished none.
+func Recover(dir string) bool {
+	res, err := load(dir, partialFile)
+	if err != nil {
+		// Finished files with no readable record are still never removed.
+		left, _ := filepath.Glob(filepath.Join(dir, "titles", "*.mkv"))
+		return len(left) > 0
+	}
+	kept := false
+	for _, t := range res.Titles {
+		kept = kept || t.File != ""
+	}
+	if !kept {
+		return false
+	}
+	if err := os.Rename(filepath.Join(dir, partialFile), filepath.Join(dir, summaryFile)); err == nil {
+		os.Remove(filepath.Join(dir, progressFile))
+	}
+	return true
+}
+
+// sweep clears what a rip that died left: a folder with a disc's list and
+// no summary, removed unless it has finished titles. One rip runs at a
+// time, so none of them is alive.
 func sweep(c Config) {
 	entries, err := os.ReadDir(c.Work)
 	if err != nil {
@@ -217,6 +241,10 @@ func sweep(c Config) {
 	for _, e := range entries {
 		dir := filepath.Join(c.Work, e.Name())
 		if !e.IsDir() || !exists(filepath.Join(dir, discFile)) || exists(filepath.Join(dir, summaryFile)) {
+			continue
+		}
+		if Recover(dir) {
+			c.logf("==> %s: a rip that stopped part-way - its finished titles are kept", dir)
 			continue
 		}
 		c.logf("==> removing %s, left by a rip that stopped part-way", dir)

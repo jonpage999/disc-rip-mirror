@@ -82,6 +82,11 @@ page ends it. A form posted from another site is refused, the login's included.
   and that the length is the parts' sum. The first part gives the file its name and marks.
   A disc that was only a part needs no identifying and is closed with the first; one with
   other titles ripped stays for them, and can't be filed before the first part's.
+- **A finished rip is never deleted but by filing** (Titanic's first disc was, over a
+  length 32 seconds from the disc's list, 2026-12-23 (Wed)): a file longer or shorter than
+  listed is kept with a WARNING giving each track's own length; one that can't be read is
+  kept, its title a FAIL; a rip that stops part-way keeps the titles it had finished
+  (`partial.json`), as does forgetting it. Filing removes what the review says it will.
 - Flagged, as WARNING lines: a title the same length as another with its segments in
   another order (a decoy, or another cut).
 - **Episode order by dragging** (`static/order.js`, a series disc): a title dropped on

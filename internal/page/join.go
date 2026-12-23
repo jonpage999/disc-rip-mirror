@@ -217,9 +217,6 @@ func join(ctx context.Context, r run.Runner, f Filing, say func(string)) (string
 		if err == nil {
 			err = mkvmerge.Match(p.title, file)
 		}
-		if err == nil {
-			err = mkvmerge.CheckLength(p.title.Duration, file)
-		}
 		if err != nil {
 			return "", fmt.Errorf("part %d: %w", n+1, err)
 		}

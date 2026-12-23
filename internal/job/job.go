@@ -7,6 +7,7 @@ package job
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -62,6 +63,9 @@ type Title struct {
 	Status   string        `json:"status"` // ripped, FAIL: ...
 	// Note is why a ripped title's tracks can't be chosen.
 	Note string `json:"note,omitempty"`
+	// Warn is what is odd about a ripped title's file, for a person to
+	// look at.
+	Warn string `json:"warn,omitempty"`
 	File string `json:"file,omitempty"`
 	// Hint is what the disc says of its default audio, for the page's
 	// track rule; nil when it says nothing.
@@ -99,6 +103,17 @@ func (r *Result) Ripped() int {
 	n := 0
 	for _, t := range r.Titles {
 		if t.Status == "ripped" {
+			n++
+		}
+	}
+	return n
+}
+
+// Warned is how many ripped titles have something odd about them.
+func (r *Result) Warned() int {
+	n := 0
+	for _, t := range r.Titles {
+		if t.Warn != "" {
 			n++
 		}
 	}
@@ -154,7 +169,8 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	}
 	done := false
 	defer func() {
-		if !done {
+		// Never a finished title: a rip that stopped keeps those.
+		if !done && !Recover(res.Dir) {
 			os.RemoveAll(res.Dir)
 		}
 	}()
@@ -198,6 +214,7 @@ func Run(ctx context.Context, r run.Runner, c Config) (*Result, error) {
 	}
 	done = true
 	os.Remove(filepath.Join(res.Dir, progressFile))
+	os.Remove(filepath.Join(res.Dir, partialFile))
 	return res, nil
 }
 
@@ -255,11 +272,14 @@ func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, picked []
 			tr.Hint = &h
 		}
 		var err error
-		if tr.File, tr.Note, err = keepTitle(ctx, r, res.Dir, raw, t); err != nil {
+		if tr.File, tr.Note, tr.Warn, err = keepTitle(ctx, r, res.Dir, raw, t); err != nil {
 			tr.Status = "FAIL: " + err.Error()
 		}
 		c.logf("    title %d (%s): %s", t.Index, t.Duration, tr.line())
 		res.Titles = append(res.Titles, tr)
+		if err := writeJSON(filepath.Join(res.Dir, partialFile), res); err != nil {
+			c.logf("WARNING: what is ripped so far can't be recorded: %v", err)
+		}
 	}
 }
 
@@ -284,29 +304,37 @@ func written(raw, want string) string {
 // keepTitle checks the file MakeMKV wrote for a title and moves it into
 // titles/ whole: which tracks to drop is chosen later, on the page. A note
 // says why they can't be, when the file's tracks don't line up with the
-// title's streams. An error is a title that wasn't ripped whole.
-func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Title) (string, string, error) {
+// title's streams. A file longer or shorter than the disc's list has it is
+// kept, with a warning: the list can be wrong (Titanic's first disc, 32
+// seconds, 2026-12-23 (Wed)), and a rip is never thrown away on a doubt. An
+// error is a title with no file that can be read.
+func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Title) (file, note, warn string, err error) {
 	in := filepath.Join(raw, t.OutputFile)
 	if t.OutputFile == "" || !exists(in) {
-		return "", "", fmt.Errorf("MakeMKV wrote no %q", t.OutputFile)
+		return "", "", "", fmt.Errorf("MakeMKV wrote no %q", t.OutputFile)
 	}
+	out := titleFile(dir, t)
 	f, err := mkvmerge.Identify(ctx, r, in)
-	if err == nil {
-		err = mkvmerge.CheckLength(t.Duration, f)
-	}
 	if err != nil {
-		os.Remove(in)
-		return "", "", err
+		// Not a title that can be filed, but not ours to throw away.
+		if mv := os.Rename(in, out); mv != nil {
+			return "", "", "", errors.Join(err, mv)
+		}
+		return out, "", "", err
 	}
-	note := ""
+	if err := mkvmerge.CheckLength(t.Duration, f); err != nil {
+		warn = err.Error()
+		if each := f.TrackLengths(); each != "" {
+			warn += " (its tracks: " + each + ")"
+		}
+	}
 	if err := mkvmerge.Match(t, f); err != nil {
 		note = "its tracks can't be chosen: " + err.Error()
 	}
-	out := titleFile(dir, t)
 	if err := os.Rename(in, out); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	return out, note, nil
+	return out, note, warn, nil
 }
 
 func titleFile(dir string, t makemkv.Title) string {
@@ -314,10 +342,14 @@ func titleFile(dir string, t makemkv.Title) string {
 }
 
 func (t Title) line() string {
+	s := t.Status
 	if t.Note != "" {
-		return t.Status + ", " + t.Note
+		s += ", " + t.Note
 	}
-	return t.Status
+	if t.Warn != "" {
+		s += ", WARNING: " + t.Warn
+	}
+	return s
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -329,7 +361,11 @@ func (r *Result) Text() string {
 		return fmt.Sprintf("%s (%s): nothing ripped - %s\n", r.Disc.Volume, r.Disc.Type, r.Stopped)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s (%s): %d ripped, %d failed - %s\n", r.Disc.Volume, r.Disc.Type, r.Ripped(), r.Failed(), r.Dir)
+	check := ""
+	if n := r.Warned(); n > 0 {
+		check = fmt.Sprintf(", %d to check", n)
+	}
+	fmt.Fprintf(&b, "%s (%s): %d ripped, %d failed%s - %s\n", r.Disc.Volume, r.Disc.Type, r.Ripped(), r.Failed(), check, r.Dir)
 	for _, t := range r.Titles {
 		fmt.Fprintf(&b, "  title %2d  %8s  %s\n", t.Index, t.Duration, t.line())
 	}

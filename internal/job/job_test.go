@@ -322,8 +322,12 @@ func TestAMismatchedRip(t *testing.T) {
 	if res, err = s.run(); err != nil {
 		t.Fatal(err)
 	}
-	if n := res.Titles[0]; !strings.HasPrefix(n.Status, "FAIL: 1h0m0s long") || n.File != "" || exists(filepath.Join(res.Dir, "titles", "title00.mkv")) {
+	// Another length is said, and the file kept.
+	if n := res.Titles[0]; n.Status != "ripped" || !exists(n.File) || !strings.HasPrefix(n.Warn, "1h0m0s long, the title") {
 		t.Errorf("%+v", n)
+	}
+	if res.Ripped() != 2 || res.Failed() != 0 || res.Warned() != 1 || !strings.Contains(res.Text(), ": 2 ripped, 0 failed, 1 to check - ") {
+		t.Errorf("summary %s", res.Text())
 	}
 }
 
@@ -419,19 +423,16 @@ func TestADVDIsRippedFromTheDisc(t *testing.T) {
 	}
 }
 
-// MakeMKV stopping part-way: what it finished is kept; a title cut short or
-// never written fails, with no file.
+// MakeMKV stopping part-way: what it wrote is kept, a title cut short with
+// a warning; one never written fails.
 func TestADVDStoppedPartWay(t *testing.T) {
 	s := dvdScene(t, map[string]time.Duration{"C1_t00.mkv": 42*time.Minute + 27*time.Second, "C2_t01.mkv": 9 * time.Minute}, fmt.Errorf("exit status 1"))
 	res, err := s.run()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Ripped() != 1 || res.Failed() != 2 || !strings.Contains(res.Titles[1].Status, "9m0s long, the title") || res.Titles[1].File != "" || !strings.Contains(res.Titles[2].Status, "MakeMKV wrote no") {
+	if res.Ripped() != 2 || res.Failed() != 1 || !strings.Contains(res.Titles[1].Warn, "9m0s long, the title") || !exists(res.Titles[1].File) || !strings.Contains(res.Titles[2].Status, "MakeMKV wrote no") {
 		t.Errorf("titles %+v", res.Titles)
-	}
-	if exists(filepath.Join(res.Dir, "titles", "title01.mkv")) {
-		t.Error("the short rip is left")
 	}
 }
 
@@ -520,5 +521,57 @@ func TestARipKeepsBeating(t *testing.T) {
 	}
 	if p, _ := LoadProgress(dir); p != (Progress{Title: 3, N: 1, Of: 2}) {
 		t.Errorf("changed to %+v", p)
+	}
+}
+
+// A finished title outlives a rip that died: the next rip's sweep keeps it,
+// as a disc to organise. One with nothing finished is removed.
+func TestAFinishedTitleIsNeverSwept(t *testing.T) {
+	s := newScene(t)
+	res, err := s.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	died := filepath.Join(s.work, "20261221-100000-DIED")
+	os.MkdirAll(filepath.Join(died, "titles"), 0o755)
+	file := filepath.Join(died, "titles", "title00.mkv")
+	os.WriteFile(file, []byte("a film"), 0o644)
+	half := *res
+	half.Titles = []Title{{Index: 0, Status: "ripped", File: file}}
+	writeJSON(filepath.Join(died, discFile), &half)
+	writeJSON(filepath.Join(died, partialFile), &half)
+	bare := filepath.Join(s.work, "20261221-110000-BARE") // a file, no record of it
+	os.MkdirAll(filepath.Join(bare, "titles"), 0o755)
+	os.WriteFile(filepath.Join(bare, "titles", "title00.mkv"), nil, 0o644)
+	writeJSON(filepath.Join(bare, discFile), &half)
+	none := filepath.Join(s.work, "20261221-120000-NONE")
+	os.MkdirAll(filepath.Join(none, "titles"), 0o755)
+	writeJSON(filepath.Join(none, discFile), &half)
+
+	sweep(Config{Work: s.work})
+	if back, err := Load(died); err != nil || back.Ripped() != 1 || !exists(file) {
+		t.Errorf("the finished title: %v %+v", err, back)
+	}
+	if !exists(filepath.Join(bare, "titles", "title00.mkv")) {
+		t.Error("a file with no record was removed")
+	}
+	if exists(none) {
+		t.Error("an empty one is left")
+	}
+}
+
+// A file mkvmerge can't read is a FAIL, and still there.
+func TestAnUnreadableRipIsKept(t *testing.T) {
+	s := newScene(t)
+	s.rawJ = []byte("nonsense")
+	res, err := s.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := res.Titles[0]; !strings.HasPrefix(n.Status, "FAIL: ") || !exists(n.File) {
+		t.Errorf("%+v", n)
+	}
+	if exists(filepath.Join(res.Dir, partialFile)) {
+		t.Error("partial.json is left")
 	}
 }

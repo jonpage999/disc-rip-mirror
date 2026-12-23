@@ -152,7 +152,7 @@ func cli(ctx context.Context, args []string, r run.Runner, out, errOut io.Writer
 			return 1
 		}
 		fmt.Fprint(out, res.Text())
-		if res.Failed() > 0 {
+		if res.Failed() > 0 || res.Warned() > 0 {
 			return 1
 		}
 		return 0

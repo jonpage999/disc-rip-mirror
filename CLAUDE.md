@@ -12,9 +12,8 @@ what the app does today. The service that runs it is server-rebuild's
 `services/video-rip/`.
 
 Hosted by the `claude-server-rebuild` agent as a further checkout
-(`docs/proposals/app-projects.md`). Until the operator's Forgejo holds it, it is a local
-repo only (operator, 2026-12-22 (Tue)): the operator makes the remote and the first push
-is theirs to say yes to.
+(`docs/proposals/app-projects.md`). It lives on the operator's Forgejo, which mirrors it
+to GitHub.
 
 ## How it reaches the box
 
@@ -36,4 +35,9 @@ operator bumps that pin and upgrades the service.
   so a status is always a word (`matched`, `skipped: too short`), never colour alone.
 - **The operator's decisions are recorded in the proposal**, not here, the same turn.
 - Commits are authored as the operator, with the session's `Co-Authored-By` and
-  `Claude-Session` trailers. Never push without an explicit yes for that push.
+  `Claude-Session` trailers.
+- **Every change reaches `main` through a pull request on Forgejo**, however small: the
+  agent pushes a branch, without asking, and opens it once tested; the operator approves
+  it; the agent merges it, with a merge commit. Forgejo refuses the agent's push to
+  `main`, and a merge of any commit made after the approval. The operator can push to
+  `main` (operator, 2026-12-28 (Mon)).

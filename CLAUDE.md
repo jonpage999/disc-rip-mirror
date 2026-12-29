@@ -41,3 +41,9 @@ operator bumps that pin and upgrades the service.
   it; the agent merges it, with a merge commit. Forgejo refuses the agent's push to
   `main`, and a merge of any commit made after the approval. The operator can push to
   `main` (operator, 2026-12-28 (Mon)).
+- **A release is a tag**, `v1.2.3`: server-rebuild offers an upgrade only for a new one
+  (operator, 2026-12-28 (Mon)). After a merge that changes the program, its
+  Containerfile, its dependencies or the Go version, the agent puts an annotated tag on
+  the merge commit and pushes it; a merge of documents, tests or editor settings alone
+  gets none. A fix raises the last number, something new the middle one, a change its
+  deployment must follow the first.

@@ -18,8 +18,8 @@ func jsonTracks(dur time.Duration, specs ...string) []byte {
 	var ts []string
 	for i, s := range specs {
 		p := strings.Split(s, ":")
-		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v}}`,
-			i, p[0], p[1], strings.Contains(s, ":d"), strings.Contains(s, ":f")))
+		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v,"number":%d}}`,
+			i, p[0], p[1], strings.Contains(s, ":d"), strings.Contains(s, ":f"), i+1))
 	}
 	return []byte(fmt.Sprintf(`{"container":{"recognized":true,"properties":{"duration":%d}},"tracks":[%s]}`, dur, strings.Join(ts, ",")))
 }
@@ -328,6 +328,30 @@ func TestAMismatchedRip(t *testing.T) {
 	}
 	if res.Ripped() != 2 || res.Failed() != 0 || res.Warned() != 1 || !strings.Contains(res.Text(), ": 2 ripped, 0 failed, 1 to check - ") {
 		t.Errorf("summary %s", res.Text())
+	}
+}
+
+// A forced-only copy MakeMKV found empty isn't in the file: the title is
+// recorded with the streams it has, and its tracks can be chosen.
+func TestARipWithoutAnEmptyCopy(t *testing.T) {
+	s := newScene(t)
+	s.sample = append(s.sample, []byte(`SINFO:0,11,1,0,"Subtitles"
+SINFO:0,11,3,0,"deu"
+SINFO:0,11,22,0,"6144"
+`)...)
+	res, err := s.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := res.Titles[0]; n.Status != "ripped" || n.Note != "" {
+		t.Errorf("%+v", n)
+	}
+	got, err := Load(res.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(got.Disc.Titles[0].Streams); n != 11 {
+		t.Errorf("%d streams recorded", n)
 	}
 }
 

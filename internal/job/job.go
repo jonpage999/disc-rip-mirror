@@ -271,9 +271,10 @@ func ripDisc(ctx context.Context, r run.Runner, c Config, res *Result, picked []
 			tr.Hint = &h
 		}
 		var err error
-		if tr.File, tr.Note, tr.Warn, err = keepTitle(ctx, r, res.Dir, raw, t); err != nil {
+		if tr.File, tr.Note, tr.Warn, err = keepTitle(ctx, r, res.Dir, raw, &t); err != nil {
 			tr.Status = "FAIL: " + err.Error()
 		}
+		res.hold(t)
 		c.logf("    title %d (%s): %s", t.Index, t.Duration, tr.line())
 		res.Titles = append(res.Titles, tr)
 		if err := writeJSON(filepath.Join(res.Dir, partialFile), res); err != nil {
@@ -306,13 +307,14 @@ func written(raw, want string) string {
 // title's streams. A file longer or shorter than the disc's list has it is
 // kept, with a warning: the list can be wrong (Titanic's first disc, 32
 // seconds, 2026-12-23 (Wed)), and a rip is never thrown away on a doubt. An
-// error is a title with no file that can be read.
-func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Title) (file, note, warn string, err error) {
+// error is a title with no file that can be read. t is left with the
+// streams the file has.
+func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t *makemkv.Title) (file, note, warn string, err error) {
 	in := filepath.Join(raw, t.OutputFile)
 	if t.OutputFile == "" || !exists(in) {
 		return "", "", "", fmt.Errorf("MakeMKV wrote no %q", t.OutputFile)
 	}
-	out := titleFile(dir, t)
+	out := titleFile(dir, *t)
 	f, err := mkvmerge.Identify(ctx, r, in)
 	if err != nil {
 		// Not a title that can be filed, but not ours to throw away.
@@ -327,13 +329,55 @@ func keepTitle(ctx context.Context, r run.Runner, dir, raw string, t makemkv.Tit
 			warn += " (its tracks: " + each + ")"
 		}
 	}
-	if err := mkvmerge.Match(t, f); err != nil {
+	if w, err := mkvmerge.Written(*t, f); err != nil {
 		note = "its tracks can't be chosen: " + err.Error()
+	} else {
+		*t = w
 	}
 	if err := os.Rename(in, out); err != nil {
 		return "", "", "", err
 	}
 	return out, note, warn, nil
+}
+
+// hold puts a title's streams, as its file has them, in the disc's list.
+func (r *Result) hold(t makemkv.Title) {
+	for k := range r.Disc.Titles {
+		if r.Disc.Titles[k].Index == t.Index {
+			r.Disc.Titles[k].Streams = t.Streams
+		}
+	}
+}
+
+// Recheck looks again at each title whose tracks couldn't be chosen, by the
+// rule as it is now: a rip made before the rule learnt its case needs no
+// second rip. One that still can't be, or whose file can't be read, stays.
+// What changed is written to the summary, for a disc this one is a part of.
+func (r *Result) Recheck(ctx context.Context, run run.Runner) error {
+	changed := false
+	for i := range r.Titles {
+		if r.Titles[i].Note == "" || r.Titles[i].File == "" {
+			continue
+		}
+		for _, t := range r.Disc.Titles {
+			if t.Index != r.Titles[i].Index {
+				continue
+			}
+			f, err := mkvmerge.Identify(ctx, run, r.Titles[i].File)
+			if err != nil {
+				continue
+			}
+			if w, err := mkvmerge.Written(t, f); err == nil {
+				r.hold(w)
+				r.Titles[i].Note = ""
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writeJSON(filepath.Join(r.Dir, summaryFile), r)
 }
 
 func titleFile(dir string, t makemkv.Title) string {

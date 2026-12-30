@@ -25,6 +25,9 @@ type Track struct {
 		Language string `json:"language"`
 		Default  bool   `json:"default_track"`
 		Forced   bool   `json:"forced_track"`
+		// Number is the track's own number in the file: MakeMKV's is the
+		// stream's index and one.
+		Number int `json:"number"`
 		// Duration is the track's own, HH:MM:SS.fraction, by the
 		// statistics whoever wrote the file left; "" without them.
 		Duration string `json:"tag_duration"`
@@ -72,8 +75,39 @@ func kindOf(k makemkv.Kind) string {
 	return string(k)
 }
 
+// Written is the title with the streams its file has. MakeMKV lists every
+// Blu-ray subtitle twice, the second time with its forced lines alone, and
+// leaves that copy out of the file when it is empty (TRON: Legacy, 12 of 30,
+// 2026-12-30 (Wed)). The numbers of the tracks it wrote keep the gaps, so
+// they say which: nothing but such a copy may be missing. The streams left
+// are numbered as the file's tracks are. An error is Match's.
+func Written(t makemkv.Title, f File) (makemkv.Title, error) {
+	if len(f.Tracks) < len(t.Streams) {
+		if left, ok := withoutEmpty(t.Streams, f); ok {
+			t.Streams = left
+		}
+	}
+	return t, Match(t, f)
+}
+
+func withoutEmpty(streams []makemkv.Stream, f File) ([]makemkv.Stream, bool) {
+	var left []makemkv.Stream
+	next := 0
+	for _, s := range streams {
+		if next < len(f.Tracks) && f.Tracks[next].Properties.Number == s.Index+1 {
+			s.Index = next
+			left = append(left, s)
+			next++
+		} else if !s.Has(makemkv.FlagDerivedStream) || !s.Has(makemkv.FlagForcedSubtitles) {
+			return nil, false
+		}
+	}
+	return left, next == len(f.Tracks)
+}
+
 // Match checks MakeMKV wrote every stream of the title, in order - track i
-// is stream i (settings.conf selects every stream) - by type, and by
+// is stream i (settings.conf selects every stream, and Written leaves out the empty ones)
+// - by type, and by
 // English where either side says it. Anything else and the plan's track
 // numbers would point at the wrong tracks.
 func Match(t makemkv.Title, f File) error {

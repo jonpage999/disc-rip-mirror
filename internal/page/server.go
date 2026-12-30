@@ -160,6 +160,9 @@ func (s *Server) load(w http.ResponseWriter, r *http.Request) (*job.Result, bool
 		http.NotFound(w, r)
 		return nil, false
 	}
+	if err := res.Recheck(r.Context(), s.Runner); err != nil {
+		s.logf("WARNING: %s: its tracks' second look can't be kept: %v", name, err)
+	}
 	return res, true
 }
 

@@ -1,0 +1,261 @@
+{
+ "index": 3,
+ "duration": 7508000000000,
+ "chapters": 20,
+ "bytes": 29594142720,
+ "source_file": "00800.mpls",
+ "segments": [
+  "5"
+ ],
+ "output_file": "Tron- Legacy_t03.mkv",
+ "streams": [
+  {
+   "index": 0,
+   "kind": "Video",
+   "codec": "V_MPEG4/ISO/AVC",
+   "flags": 0
+  },
+  {
+   "index": 1,
+   "kind": "Audio",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "A_DTS",
+   "channels": 8,
+   "name": "Surround 7.1",
+   "flags": 1024
+  },
+  {
+   "index": 2,
+   "kind": "Audio",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "A_DTS",
+   "channels": 6,
+   "name": "Surround 5.1",
+   "flags": 2304
+  },
+  {
+   "index": 3,
+   "kind": "Audio",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "A_AC3",
+   "channels": 2,
+   "name": "Stereo",
+   "flags": 0
+  },
+  {
+   "index": 4,
+   "kind": "Audio",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "A_AC3",
+   "channels": 2,
+   "name": "Stereo",
+   "flags": 0
+  },
+  {
+   "index": 5,
+   "kind": "Audio",
+   "lang": "spa",
+   "lang_name": "Spanish",
+   "codec": "A_DTS",
+   "channels": 6,
+   "name": "Surround 5.1",
+   "flags": 0
+  },
+  {
+   "index": 6,
+   "kind": "Subtitles",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 7,
+   "kind": "Subtitles",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 8,
+   "kind": "Subtitles",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 9,
+   "kind": "Subtitles",
+   "lang": "eng",
+   "lang_name": "English",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 10,
+   "kind": "Subtitles",
+   "lang": "ara",
+   "lang_name": "Arabic",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 11,
+   "kind": "Subtitles",
+   "lang": "ara",
+   "lang_name": "Arabic",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 12,
+   "kind": "Subtitles",
+   "lang": "spa",
+   "lang_name": "Spanish",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 13,
+   "kind": "Subtitles",
+   "lang": "spa",
+   "lang_name": "Spanish",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 14,
+   "kind": "Subtitles",
+   "lang": "por",
+   "lang_name": "Portuguese",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 15,
+   "kind": "Subtitles",
+   "lang": "por",
+   "lang_name": "Portuguese",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 16,
+   "kind": "Subtitles",
+   "lang": "swe",
+   "lang_name": "Swedish",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 17,
+   "kind": "Subtitles",
+   "lang": "swe",
+   "lang_name": "Swedish",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 18,
+   "kind": "Subtitles",
+   "lang": "nor",
+   "lang_name": "Norwegian",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 19,
+   "kind": "Subtitles",
+   "lang": "nor",
+   "lang_name": "Norwegian",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 20,
+   "kind": "Subtitles",
+   "lang": "dan",
+   "lang_name": "Danish",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 21,
+   "kind": "Subtitles",
+   "lang": "dan",
+   "lang_name": "Danish",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 22,
+   "kind": "Subtitles",
+   "lang": "fin",
+   "lang_name": "Finnish",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 23,
+   "kind": "Subtitles",
+   "lang": "fin",
+   "lang_name": "Finnish",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 24,
+   "kind": "Subtitles",
+   "lang": "isl",
+   "lang_name": "Icelandic",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 25,
+   "kind": "Subtitles",
+   "lang": "isl",
+   "lang_name": "Icelandic",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 26,
+   "kind": "Subtitles",
+   "lang": "rom",
+   "lang_name": "Romany",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 27,
+   "kind": "Subtitles",
+   "lang": "rom",
+   "lang_name": "Romany",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  },
+  {
+   "index": 28,
+   "kind": "Subtitles",
+   "lang": "spa",
+   "lang_name": "Spanish",
+   "codec": "S_HDMV/PGS",
+   "flags": 0
+  },
+  {
+   "index": 29,
+   "kind": "Subtitles",
+   "lang": "spa",
+   "lang_name": "Spanish",
+   "codec": "S_HDMV/PGS",
+   "flags": 6144
+  }
+ ]
+}

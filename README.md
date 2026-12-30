@@ -32,7 +32,8 @@ are video-import's; moving files into the libraries is video-ingest's, with no c
   seconds. Then it rips the titles picked, straight from the disc, no copy of the whole
   made: one MakeMKV run for every title, else one run each, as MakeMKV takes one or all.
   `progress.json` says how far it is, its time renewed every 10 seconds. Each title keeps
-  every track on the disc: which to drop is chosen on the page. `--all` asks nothing;
+  every track on the disc: which to drop is chosen on the page. MakeMKV leaves out the
+  forced-only copies of a Blu-ray's subtitles that are empty, and so does the title's list. `--all` asks nothing;
   `--armed F` lets a waiting disc go once F is gone; `--event F` is told when a disc
   starts and stops waiting. A folder a dead rip left is removed by the next.
 

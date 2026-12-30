@@ -175,8 +175,8 @@ func identified(dur time.Duration, specs []string) []byte {
 	var ts []string
 	for i, s := range specs {
 		p := strings.Split(s, ":")
-		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v,"tag_duration":"%02d:%02d:%02d.000000000"}}`,
-			i, p[0], p[1], strings.HasSuffix(s, ":d"), strings.HasSuffix(s, ":f"), int(dur.Hours()), int(dur.Minutes())%60, int(dur.Seconds())%60))
+		ts = append(ts, fmt.Sprintf(`{"id":%d,"type":%q,"properties":{"language":%q,"default_track":%v,"forced_track":%v,"tag_duration":"%02d:%02d:%02d.000000000","number":%d}}`,
+			i, p[0], p[1], strings.HasSuffix(s, ":d"), strings.HasSuffix(s, ":f"), int(dur.Hours()), int(dur.Minutes())%60, int(dur.Seconds())%60, i+1))
 	}
 	return []byte(fmt.Sprintf(`{"container":{"recognized":true,"properties":{"duration":%d}},"tracks":[%s]}`, dur, strings.Join(ts, ",")))
 }
@@ -643,6 +643,45 @@ func TestTracksThatCantBe(t *testing.T) {
 		if body := s.page(job0 + "/review"); !strings.Contains(body, c.want) || strings.Contains(body, "File them") {
 			t.Errorf("%+v: the review doesn't say %q, or offers to file", c, c.want)
 		}
+	}
+}
+
+// A rip from before an empty forced-only copy was known for one: its page
+// looks again, offers its tracks, and keeps what it found.
+func TestARipLookedAtAgain(t *testing.T) {
+	const note = "its tracks can't be chosen: the rip has 11 tracks, the title 12 streams"
+	s := newScene(t, func(d string) *job.Result {
+		res := aFilm(t, d)
+		ti := &res.Disc.Titles[0]
+		ti.Streams = append(ti.Streams, makemkv.Stream{Index: 11, Kind: makemkv.Subtitles, Lang: "deu",
+			Flags: makemkv.FlagDerivedStream | makemkv.FlagForcedSubtitles})
+		res.Titles[0].Note = note
+		return res
+	})
+	if body := s.page("/job/" + jobName); strings.Contains(body, "can't be chosen") || !strings.Contains(body, `name="keep-0"`) {
+		t.Errorf("no choice of tracks:\n%s", body)
+	}
+	res := mustLoad(t, s.dir)
+	if n := len(res.Disc.Titles[0].Streams); n != 11 || res.Titles[0].Note != "" {
+		t.Errorf("kept as %d streams, note %q", n, res.Titles[0].Note)
+	}
+}
+
+// One that still doesn't line up stays as it was.
+func TestARipStillNotLinedUp(t *testing.T) {
+	const note = "its tracks can't be chosen: the rip has 11 tracks, the title 12 streams"
+	s := newScene(t, func(d string) *job.Result {
+		res := aFilm(t, d)
+		ti := &res.Disc.Titles[0]
+		ti.Streams = append(ti.Streams, makemkv.Stream{Index: 11, Kind: makemkv.Subtitles, Lang: "deu"})
+		res.Titles[0].Note = note
+		return res
+	})
+	if body := s.page("/job/" + jobName); !strings.Contains(body, "the rip has 11 tracks, the title 12 streams") {
+		t.Error("the page doesn't say why")
+	}
+	if res := mustLoad(t, s.dir); res.Titles[0].Note != note || len(res.Disc.Titles[0].Streams) != 12 {
+		t.Error("the summary changed")
 	}
 }
 

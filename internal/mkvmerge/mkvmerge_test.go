@@ -2,8 +2,10 @@ package mkvmerge
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +86,98 @@ func TestMatchRefusesAMismatch(t *testing.T) {
 		}
 		if err := Match(ti, f); err == nil {
 			t.Errorf("%s: matched", name)
+		}
+	}
+}
+
+// tron is a real rip: MakeMKV left out the 12 forced-only copies it found
+// empty.
+func tron(t *testing.T) (makemkv.Title, File) {
+	t.Helper()
+	var ti makemkv.Title
+	var f File
+	for name, v := range map[string]any{"title": &ti, "tracks": &f} {
+		b, err := os.ReadFile("testdata/tron-" + name + ".json")
+		if err == nil {
+			err = json.Unmarshal(b, v)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ti, f
+}
+
+func TestWrittenLeavesOutTheEmptyCopies(t *testing.T) {
+	ti, f := tron(t)
+	if err := Match(ti, f); err == nil {
+		t.Fatal("the list as it was lined up")
+	}
+	got, err := Written(ti, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Streams) != 18 || len(ti.Streams) != 30 {
+		t.Fatalf("%d streams left of %d", len(got.Streams), len(ti.Streams))
+	}
+	for i, s := range got.Streams {
+		if s.Index != f.Tracks[i].ID || s.Has(makemkv.FlagForcedSubtitles) {
+			t.Errorf("track %d: %+v", i, s)
+		}
+	}
+	args := strings.Join(Args(tracks.Choose(got, tracks.NoHint), "in", "out"), " ")
+	if want := "--video-tracks 0 --audio-tracks 1,2,3,4 --subtitle-tracks 6,7 in"; !strings.HasSuffix(args, want) {
+		t.Errorf("got %s\nwant %s", args, want)
+	}
+}
+
+// One forced-only copy with lines in it is in the file, and is the one its
+// number says, whatever its language.
+func TestWrittenKeepsACopyWithLines(t *testing.T) {
+	ti, f := tron(t)
+	for i, tr := range f.Tracks {
+		if tr.Properties.Number == 9 { // stream 8, the second English one
+			extra := tr
+			extra.Properties.Number = 10
+			f.Tracks = slices.Insert(f.Tracks, i+1, extra)
+			break
+		}
+	}
+	for i := range f.Tracks {
+		f.Tracks[i].ID = i
+	}
+	got, err := Written(ti, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, s := range got.Streams {
+		if forced := s.Has(makemkv.FlagForcedSubtitles); forced != (i == 8) || s.Index != i {
+			t.Errorf("track %d: %+v", i, s)
+		}
+	}
+}
+
+// Anything else missing, or numbers that don't say which, is refused.
+func TestWrittenRefuses(t *testing.T) {
+	for name, change := range map[string]func(*File){
+		"a full subtitle missing": func(f *File) { f.Tracks = slices.Delete(f.Tracks, 8, 9) },
+		"an audio track missing":  func(f *File) { f.Tracks = slices.Delete(f.Tracks, 3, 4) },
+		"the last track missing":  func(f *File) { f.Tracks = f.Tracks[:17] },
+		"tracks numbered from 1": func(f *File) {
+			for i := range f.Tracks {
+				f.Tracks[i].Properties.Number = i + 1
+			}
+		},
+		"no numbers": func(f *File) {
+			for i := range f.Tracks {
+				f.Tracks[i].Properties.Number = 0
+			}
+		},
+	} {
+		ti, f := tron(t)
+		change(&f)
+		if _, err := Written(ti, f); err == nil || !strings.HasPrefix(err.Error(), "the rip has ") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

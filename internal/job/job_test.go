@@ -1,6 +1,7 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -58,7 +59,9 @@ type scene struct {
 	free   uint64
 	rawJ   []byte // what mkvmerge -J says of the raw rip
 	files  string // 7-Zip's listing of the disc
-	noList error  // 7-Zip can't read the disc
+	udf    string // udfls's, of a Blu-ray
+	movie  []byte // a Blu-ray's MovieObject.bdmv
+	noList error  // neither can read the disc
 	// reading is what the page could say while MakeMKV read the disc.
 	reading    Reading
 	wasReading bool
@@ -66,7 +69,7 @@ type scene struct {
 }
 
 func newScene(t *testing.T) *scene {
-	s := &scene{t: t, work: t.TempDir(), free: 500 * gib, rawJ: jsonTracks(filmLength, raw...), files: listing, c: Config{All: true}}
+	s := &scene{t: t, work: t.TempDir(), free: 500 * gib, rawJ: jsonTracks(filmLength, raw...), files: listing, udf: udfListing, c: Config{All: true}}
 	s.sample, _ = os.ReadFile("../makemkv/testdata/film-bluray.txt")
 	s.fake = &run.Fake{On: s.on}
 	return s
@@ -78,7 +81,11 @@ func (s *scene) on(line string) ([]byte, error, bool) {
 	case strings.HasPrefix(line, "makemkvcon -r --cache=1 --minlength=0 --progress="+filepath.Join(s.work, "reading.log")+" info "):
 		s.reading, s.wasReading = LoadReading(s.work, time.Now())
 		return s.sample, nil, true
-	case line == "7z l -slt -tudf /dev/sr1":
+	case line == "udfls /dev/sr1" && bytes.Contains(s.sample, []byte("Blu-ray")):
+		return []byte(s.udf), s.noList, true
+	case line == "udfcat /dev/sr1 /BDMV/MovieObject.bdmv":
+		return s.movie, s.noList, true
+	case line == "7z l -slt -tudf /dev/sr1" && !bytes.Contains(s.sample, []byte("Blu-ray")):
 		return []byte(s.files), s.noList, true
 	case strings.HasPrefix(line, "7z x -y -tudf -o"):
 		return nil, s.noList, true
@@ -147,7 +154,7 @@ func TestAJobEndToEnd(t *testing.T) {
 	if exists(filepath.Join(dir, "progress.json")) {
 		t.Error("the progress is left")
 	}
-	order := []string{"info disc:0", "7z l", "BDMV/MovieObject.bdmv", "mkv disc:0 all", "mkvmerge -J", "mkvmerge -J", "eject /dev/sr1"}
+	order := []string{"info disc:0", "udfls /dev/sr1", "udfcat /dev/sr1 /BDMV/MovieObject.bdmv", "mkv disc:0 all", "mkvmerge -J", "mkvmerge -J", "eject /dev/sr1"}
 	if len(s.fake.Calls) != len(order) {
 		t.Fatalf("calls %q", s.fake.Calls)
 	}
@@ -158,6 +165,35 @@ func TestAJobEndToEnd(t *testing.T) {
 	}
 	if got := res.Text(); !strings.Contains(got, "A_FRENCH_FILM (Blu-ray disc): 2 ripped, 0 failed") {
 		t.Errorf("text:\n%s", got)
+	}
+}
+
+// udfListing is udfls's of the same two streams.
+const udfListing = "Volume ID: A_FRENCH_FILM\n\t\t /BDMV\n\t\t /BDMV/STREAM\n" +
+	"            1000 /BDMV/STREAM/00012.m2ts\n            2000 /BDMV/STREAM/00040.m2ts\n"
+
+// A real Blu-ray's listing, TRON: Legacy's as udfls 1.1.2 gave it on
+// 2026-12-30 (Wed): every stream, and the hash over them.
+func TestARealBluraysFiles(t *testing.T) {
+	b, err := os.ReadFile("testdata/tron-files.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := parseUDF(string(b))
+	streams, movie := 0, int64(0)
+	for _, f := range files {
+		if strings.HasPrefix(f.Path, "BDMV/STREAM/") && strings.HasSuffix(f.Path, ".m2ts") {
+			streams++
+		}
+		if f.Path == "BDMV/MovieObject.bdmv" {
+			movie = f.Size
+		}
+	}
+	if streams != 60 || movie != 50034 {
+		t.Errorf("%d streams, MovieObject.bdmv %d", streams, movie)
+	}
+	if h := discdb.ContentHash(files); h != "464BF072317C9E47EC463F5C8F0F61F4" {
+		t.Errorf("hash %s", h)
 	}
 }
 

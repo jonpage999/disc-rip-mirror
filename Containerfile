@@ -2,8 +2,8 @@
 # MakeMKV's command-line tool built from its own Linux tarballs (makemkv-oss
 # from source, makemkv-bin's prebuilt makemkvcon - a glibc binary, so a
 # Debian base; each tarball checked against its SHA-256, read 2026-12-22),
-# mkvtoolnix's mkvmerge, 7-Zip (the disc's file list, read from its UDF
-# directory), and disc-rip. --target page is video-import's, with
+# mkvtoolnix's mkvmerge, 7-Zip (a DVD's file list, read from its UDF
+# directory), udfls and udfcat (a Blu-ray's, which 7-Zip can't read), and disc-rip. --target page is video-import's, with
 # no MakeMKV in it: ffmpeg (the page's stills and clips), mkvmerge (the
 # tracks not kept cut from a file), git (TheDiscDB's
 # data, fetched weekly by disc-rip thediscdb refresh), and disc-rip.
@@ -44,6 +44,22 @@ RUN cd makemkv-oss-${MAKEMKV_OSS} && ./configure --disable-gui --prefix=/usr && 
 RUN cd makemkv-bin-${MAKEMKV_BIN} && mkdir -p tmp && echo accepted > tmp/eula_accepted && \
     make install DESTDIR=/out PREFIX=/usr
 
+# VideoLAN's two example programs for its UDF reader, from Debian's own
+# package. udfls ends with 1 when all went well, and goes on past a file it
+# can't open: made 0, and a stop, so a list that is short is never hashed.
+FROM docker.io/library/debian:trixie-20261218-slim AS udf
+COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
+    echo 'Acquire::https::CAInfo "/etc/ssl/certs/ca-certificates.crt";' > /etc/apt/apt.conf.d/90https-ca
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libudfread-dev && \
+    apt-get download libudfread-dev && dpkg -x libudfread-dev_*.deb package && \
+    cp package/usr/share/doc/libudfread-dev/examples/udfls.c package/usr/share/doc/libudfread-dev/examples/udfcat.c . && \
+    test "$(grep -c '^ *continue;$' udfls.c)" = 3 && test "$(grep -c '^    return 1;$' udfls.c)" = 1 && \
+    sed -i 's/^ *continue;$/exit(2);/; s/^    return 1;$/    return 0;/' udfls.c && \
+    mkdir /out && for t in udfls udfcat; do \
+      gcc -O2 -Wall -I/usr/include/udfread -o /out/$t $t.c -ludfread || exit 1; done
+
 FROM docker.io/library/debian:trixie-20261218-slim AS page
 COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
@@ -60,10 +76,11 @@ COPY --from=go /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates
 RUN sed -i 's|http://|https://|g' /etc/apt/sources.list.d/debian.sources && \
     echo 'Acquire::https::CAInfo "/etc/ssl/certs/ca-certificates.crt";' > /etc/apt/apt.conf.d/90https-ca && \
     apt-get update && apt-get install -y --no-install-recommends \
-      libssl3t64 libexpat1 zlib1g libavcodec61 mkvtoolnix 7zip ca-certificates && \
+      libssl3t64 libexpat1 zlib1g libavcodec61 mkvtoolnix 7zip libudfread0 ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=makemkv /out/usr/ /usr/
+COPY --from=udf /out/ /usr/local/bin/
 COPY --from=go /out/disc-rip /usr/local/bin/disc-rip
 RUN ldconfig && makemkvcon -r info disc:9999 >/dev/null 2>&1; \
-    for t in makemkvcon mkvmerge 7z disc-rip; do command -v "$t" || exit 1; done
+    for t in makemkvcon mkvmerge 7z udfls udfcat disc-rip; do command -v "$t" || exit 1; done
 ENTRYPOINT ["/usr/local/bin/disc-rip"]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,17 +19,45 @@ import (
 // disc, and a bad one costs the match and the hints, not the rip.
 const lookLimit = 3 * time.Minute
 
-// discFiles is every file on the disc with its size, read by 7-Zip from
-// the disc's UDF directory: nothing is copied, and copy protection covers
-// the video, not the directory.
-func discFiles(ctx context.Context, r run.Runner, device string) ([]discdb.File, error) {
+// isBluray is whether MakeMKV called the disc a Blu-ray. 7-Zip can't read
+// most of those: their UDF 2.50 keeps its directory in a partition of its
+// own. udfls and udfcat, VideoLAN's (the Containerfile), read it.
+func isBluray(d *makemkv.Disc) bool { return strings.Contains(d.Type, "Blu-ray") }
+
+// discFiles is every file on the disc with its size, read from the disc's
+// UDF directory: nothing is copied, and copy protection covers the video,
+// not the directory.
+func discFiles(ctx context.Context, r run.Runner, device string, bluray bool) ([]discdb.File, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
+	if bluray {
+		out, err := r.Run(ctx, "udfls", device)
+		if err != nil {
+			return nil, err
+		}
+		return parseUDF(string(out)), nil
+	}
 	out, err := r.Run(ctx, "7z", "l", "-slt", "-tudf", device)
 	if err != nil {
 		return nil, err
 	}
 	return parseFiles(string(out)), nil
+}
+
+// parseUDF reads udfls's listing: "<size> /<path>" a file, a folder with
+// no size.
+func parseUDF(out string) []discdb.File {
+	var files []discdb.File
+	for _, line := range strings.Split(out, "\n") {
+		size, path, ok := strings.Cut(strings.TrimLeft(line, " "), " /")
+		if !ok {
+			continue
+		}
+		if n, err := strconv.ParseInt(size, 10, 64); err == nil {
+			files = append(files, discdb.File{Path: path, Size: n})
+		}
+	}
+	return files
 }
 
 // parseFiles reads 7-Zip's technical listing: after a line of dashes, a
@@ -62,7 +91,7 @@ func parseFiles(out string) []discdb.File {
 // done without.
 func look(ctx context.Context, r run.Runner, c Config, res *Result) map[int]tracks.Hint {
 	c.logf("==> reading the disc's file list")
-	files, err := discFiles(ctx, r, c.Device)
+	files, err := discFiles(ctx, r, c.Device, isBluray(res.Disc))
 	if err != nil {
 		res.HashErr = "the disc's file list can't be read: " + err.Error()
 	} else if res.Hash = discdb.ContentHash(files); res.Hash == "" {
@@ -84,14 +113,28 @@ func navigation(ctx context.Context, r run.Runner, c Config, disc *makemkv.Disc)
 		return Hints("", disc, c.OriginalLang, c.logf)
 	}
 	defer os.RemoveAll(tmp)
-	want := "VIDEO_TS/*.IFO"
-	if strings.Contains(disc.Type, "Blu-ray") {
-		want = "BDMV/MovieObject.bdmv"
-	}
 	ctx, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
-	if _, err := r.Run(ctx, "7z", "x", "-y", "-tudf", "-o"+tmp, c.Device, want); err != nil {
-		c.logf("WARNING: the disc's default audio can't be read: %v", fmt.Errorf("%s: %w", want, err))
+	if isBluray(disc) {
+		err = movieObject(ctx, r, c.Device, tmp)
+	} else if _, err = r.Run(ctx, "7z", "x", "-y", "-tudf", "-o"+tmp, c.Device, "VIDEO_TS/*.IFO"); err != nil {
+		err = fmt.Errorf("VIDEO_TS/*.IFO: %w", err)
+	}
+	if err != nil {
+		c.logf("WARNING: the disc's default audio can't be read: %v", err)
 	}
 	return Hints(tmp, disc, c.OriginalLang, c.logf)
+}
+
+// movieObject copies a Blu-ray's BDMV/MovieObject.bdmv beneath dir.
+func movieObject(ctx context.Context, r run.Runner, device, dir string) error {
+	const name = "BDMV/MovieObject.bdmv"
+	b, err := r.Run(ctx, "udfcat", device, "/"+name)
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "BDMV"), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, name), b, 0o644)
 }

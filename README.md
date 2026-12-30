@@ -28,8 +28,9 @@ are video-import's; moving files into the libraries is video-ingest's, with no c
   for the episode's own. A title typed in without TMDB has none.
 
 - `disc-rip run` (`internal/job`) rips a disc in two halves (operator, 2026-12-23 (Wed)).
-  It reads MakeMKV's title list and, with 7-Zip, the disc's file list (the content hash)
-  and its navigation files (the default audio); not yet tried on a real disc. It leaves
+  It reads MakeMKV's title list and, with 7-Zip for a DVD and VideoLAN's `udfls` and
+  `udfcat` for a Blu-ray (its UDF 2.50 is beyond 7-Zip), the disc's file list (the content hash)
+  and its navigation files (the default audio). It leaves
   them in the job's folder as `disc.json` and waits for `picks.json`, looking every two
   seconds. Then it rips the titles picked, straight from the disc, no copy of the whole
   made: one MakeMKV run for every title, else one run each, as MakeMKV takes one or all.

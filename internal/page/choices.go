@@ -307,10 +307,10 @@ func Plan(res *job.Result, c *Choices, lib Libraries) ([]Filing, []string) {
 		switch {
 		case ch.Use == UseMovie && c.Kind == tmdb.Movie:
 			movies++
-			rel, err = naming.Movie(c.Title, c.Year)
+			rel, err = naming.Movie(c.Title, c.Year, c.TMDB)
 			tree, root = "Movies", lib.Movies
 		case ch.Use == UseEpisode && c.Kind == tmdb.TV:
-			rel, err = naming.Episode{Show: c.Title, Year: c.Year, Season: ch.Season, First: ch.First, Last: ch.Last, Title: ch.Name}.Path()
+			rel, err = naming.Episode{Show: c.Title, Year: c.Year, TMDB: c.TMDB, Season: ch.Season, First: ch.First, Last: ch.Last, Title: ch.Name}.Path()
 			tree, root = "TV Shows", lib.TV
 		default:
 			err = fmt.Errorf("it is marked %q on a %s disc", ch.Use, kindWord(c.Kind))

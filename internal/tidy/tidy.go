@@ -4,8 +4,11 @@
 // what it can't name, for a hand. Bringing the existing files in line is a
 // job of its own (the operator, 2026-12-22); this is its report.
 //
-//	Movies/<Title> (<Year>)/<Title> (<Year>).<ext>
-//	TV Shows/<Show> (<Year>)/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.<ext>
+//	Movies/<Title> (<Year>) {tmdb-N}/<Title> (<Year>) {tmdb-N}.<ext>
+//	TV Shows/<Show> (<Year>) {tmdb-N}/Season NN/<Show> (<Year>) - SxxEyy - <Episode>.<ext>
+//
+// A folder's TMDB id is kept, as {tmdb-N} from Jellyfin's [tmdbid-N] too;
+// one without isn't given one, which would take a lookup.
 package tidy
 
 import (
@@ -36,6 +39,7 @@ var (
 	// SxxEyy, with an optional second episode: S01E01-E02, S01E01E02. A
 	// second number needs its E: "S01E01 - 33" is episode 1, named "33".
 	episodeCode = regexp.MustCompile(`(?i)\bS(\d{1,2})\s*E(\d{1,3})(?:\s*-?\s*E(\d{1,3}))?\b`)
+	tmdbID      = regexp.MustCompile(`^\s*(?:\{tmdb-(\d+)\}|\[tmdbid-(\d+)\])$`)
 	seasonDir   = regexp.MustCompile(`(?i)^(?:season|series)\s*(\d{1,2})$`)
 )
 
@@ -44,19 +48,27 @@ var (
 // and otherwise left alone - Jellyfin's and Plex's own files.
 var video = map[string]bool{".mkv": true, ".mp4": true, ".m4v": true, ".avi": true, ".ts": true, ".m2ts": true, ".wmv": true, ".mov": true}
 
-// cleanFolder is a "<Title> (<Year>)" folder name under the rule, or ""
-// when it carries no year.
+// cleanFolder is a "<Title> (<Year>)" folder name under the rule, its TMDB
+// id kept, or "" when it carries no year.
 func cleanFolder(name string) (title string, year int, clean string) {
 	m := titleYear.FindStringSubmatch(name)
-	if m == nil || strings.TrimSpace(m[3]) != "" {
+	if m == nil {
 		return "", 0, ""
+	}
+	id := 0
+	if rest := strings.TrimSpace(m[3]); rest != "" {
+		n := tmdbID.FindStringSubmatch(rest)
+		if n == nil {
+			return "", 0, ""
+		}
+		id, _ = strconv.Atoi(n[1] + n[2])
 	}
 	year, _ = strconv.Atoi(m[2])
 	title = naming.Clean(m[1])
 	if title == "" {
 		return "", 0, ""
 	}
-	return title, year, fmt.Sprintf("%s (%d)", title, year)
+	return title, year, naming.WithID(fmt.Sprintf("%s (%d)", title, year), id)
 }
 
 // companions renames, beside a video, every file sharing its base name

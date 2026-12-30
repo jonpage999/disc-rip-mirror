@@ -485,6 +485,10 @@ func TestASeriesFromTMDB(t *testing.T) {
 	if c.Titles[1].Name != "Back" || c.Titles[2].Name != "Two & Three" || c.Titles[2].Last != 3 {
 		t.Errorf("names %+v %+v", c.Titles[1], c.Titles[2])
 	}
+	// The show's TMDB id is on its folder, not on the episode's file.
+	if body := s.page("/job/" + jobName + "/review"); !strings.Contains(body, "The Show (2020) {tmdb-5}/Season 02/The Show (2020) - S02E01 - Back.mkv") {
+		t.Errorf("review:\n%s", body)
+	}
 	// Titles 3 and 4 kept their suggestion, now numbered after the
 	// operator's last.
 	c.Suggest(mustLoad(t, s.dir))

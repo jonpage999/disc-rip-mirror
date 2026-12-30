@@ -98,3 +98,24 @@ func TestTV(t *testing.T) {
 		"Yearless/: no (year)",
 	})
 }
+
+// A TMDB id stays: on a film's folder and file, on a show's folder alone.
+func TestIDsAreKept(t *testing.T) {
+	r, err := Movies(tree(
+		"Titanic (1997) {tmdb-597}/Titanic (1997) {tmdb-597}.mkv",
+		"Heat (1995) [tmdbid-949]/Heat (1995).mkv",
+		"Odd (1990) [imdbid-tt1]/Odd (1990).mkv",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, r, [][2]string{
+		{"Heat (1995) [tmdbid-949]", "Heat (1995) {tmdb-949}"},
+		{"Heat (1995) {tmdb-949}/Heat (1995).mkv", "Heat (1995) {tmdb-949}/Heat (1995) {tmdb-949}.mkv"},
+	}, []string{"Odd (1990) [imdbid-tt1]/: no (year)"})
+	r, err = TV(tree("NCIS (2003) {tmdb-4614}/Season 01/NCIS (2003) - S01E04 - The Immortals.mkv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, r, nil, nil)
+}
